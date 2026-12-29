@@ -1,0 +1,57 @@
+---
+name: ji
+description: Work with the team's Jira tickets (project {{ .private.work.ticket_prefix }}) through the ji CLI - find tickets by person, words or time, read a ticket and its history, see who works on what, create tickets, move them, comment, assign, set the fix version (the deployment a ticket goes out with). Use when the user mentions Jira, a ticket, a {{ .private.work.ticket_prefix }}-123 key, an epic, a fix version or release, a teammate's work, the sprint or the backlog
+argument-hint: "[a question about tickets, or what to change: create, move, comment, assign, fix version]"
+allowed-tools: Bash(ji list:*), Bash(ji search:*), Bash(ji show:*), Bash(ji history:*), Bash(ji team:*), Bash(ji epics:*), Bash(ji versions:*), Bash(ji statuses:*), Bash(ji users:*), Bash(ji whoami:*), Bash(ji guide:*), Bash(ji create:*), Bash(ji move:*), Bash(ji comment:*), Bash(ji assign:*), Bash(ji fix-version:*)
+---
+
+Answer or do what the user asks on Jira with the `ji` CLI, then report. Later messages about
+tickets in this session are follow-ups: handle them the same way.
+
+## First
+
+Run `ji guide` once in a session and follow it: it is the tool's own description of its
+commands and of the team's rules (statuses, priorities, epics). If `ji` is not installed, say
+so (`just dev install` in `~/{{ .private.work.ji_dir }}`) and stop.
+
+Then run only what the request needs: `ji list` for my open tickets, `ji epics` when a ticket
+needs an epic, `ji versions` when a fix version is named.
+
+## What to do
+
+- **No text with the request**: say what I am working on from `ji list`, grouped by status,
+  and stop.
+- **No Jira access** (a command exits with 3, or says the token does not work): say in one
+  line that Jira does not accept the token, or none is stored, and that `! ji token` stores a
+  new one, and stop. Never handle the token yourself.
+- **A question** (what is X working on, what happened with Y, was Z done before, what did
+  we finish last week): find the tickets with `ji list` or `ji search`, read the ones that
+  matter with `ji show`, and `ji history` when the question is about when or who. Answer
+  from what you read; say which tickets the answer comes from.
+- **A change**: do exactly what the text asks and nothing else. If something that matters
+  is missing (which epic, bug or task), ask one short question first.
+- **Fix version** (the deployment a ticket goes out with; the team's start with
+  `{{ .private.work.version_prefix }}`): set one only when the text names it, with
+  `--fix-version` on create or `ji fix-version KEY VERSION`. Never choose one yourself, and
+  never ask for one when the text did not mention it: no version is the default. Use only a
+  version that `ji versions` lists (or `ji versions --all` for a released one); if the one
+  named is not there, say so with the open ones and change nothing. Never create a version.
+- Never use the pickers (`-i`, `ji new`, `ji view`): they are for a terminal.
+
+## Report
+
+The user does not see the command output. Reply with the result, not the raw output:
+
+- **A change**: one bold line with the key and what happened (**{{ .private.work.ticket_prefix }}-123 in-progress →
+  in-review**, or **{{ .private.work.ticket_prefix }}-456 created**: the summary), then the URL
+  `https://{{ .private.work.jira_host }}/browse/<KEY>` on its own line. For a new ticket add one line
+  with its type, priority, epic and fix version (when it got one). A fix version change
+  reads **{{ .private.work.ticket_prefix }}-123 fix version none → {{ .private.work.version_prefix }}1.4.0**.
+- **Tickets found**: a short table of key, status, fix version and summary, plus the
+  assignee when it is not me and the date when the question was about time.
+- **One ticket**: key and summary in bold, one line with status, fix version (with its
+  release date), priority, assignee and epic, then what the description, the latest
+  comments and the history say, in a few lines, then the URL.
+- **A question**: the answer first, then the tickets it rests on.
+
+Nothing else: no intro, no next steps.

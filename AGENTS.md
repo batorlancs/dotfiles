@@ -24,6 +24,7 @@ home/                   mirrors $HOME; nothing outside it is deployed
   .chezmoitemplates/      pieces that several templates share
   .chezmoiscripts/        what runs on `chezmoi apply`, in the order of the numbers
   dot_config/             ~/.config, one folder per app
+  dot_agents/skills/      skills for Claude Code and opencode, one markdown file each
   private_dot_local/bin/  commands that are one script
   private_Library/        LaunchAgents and the apps that keep config in ~/Library
 ```
@@ -50,10 +51,10 @@ the reverse.
 | A value that is private | `home/.chezmoidata/private.toml` | a placeholder in `private.example.toml` |
 | A step that runs on apply | `home/.chezmoiscripts/` | see "Apply scripts" below |
 | A program from Homebrew | `Brewfile` | |
+| A skill for Claude Code and opencode | `home/dot_agents/skills/<name>/SKILL.md`, one markdown file that both read | the table in `docs/agents.md` |
 
 A command starts as a script in `home/private_dot_local/bin/` and moves to its own repository
-when it is useful without this setup. Slash commands and skills for Claude Code and opencode are
-not in this repository yet (`docs/agents.md`): don't add them until I say where they go.
+when it is useful without this setup.
 
 ## Workflow
 
@@ -94,6 +95,7 @@ on another file carries that file's hash in a comment. The number in the name is
 | `20` | load one LaunchAgent each, through `.chezmoitemplates/launch-agent.sh` |
 | `30` to `32` | reload or rebuild themes after the palette changes |
 | `40` | settings an app keeps outside a file |
+| `50` | link my skills into both Claude Code profiles |
 
 A script must be safe to run twice and must not stop the apply when a program is missing: it
 says what is missing and exits 0.

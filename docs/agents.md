@@ -30,6 +30,57 @@ The work profile's `settings.json` is not tracked and has no rules of its own.
 
 Only its theme, `home/dot_pi/agent/themes/kanagawa-dragon.json.tmpl`.
 
+## Skills
+
+My own skills are written once and Claude Code and opencode read the same files, under the
+same names. A skill is one markdown file, `home/dot_agents/skills/<name>/SKILL.md`: a
+frontmatter with `name` and `description`, then the instructions. It is a `.tmpl` only when it
+names a private value. There is no plugin, no slash command file and no shared prompt
+template.
+
+They are deployed once, to `~/.agents/skills/<name>/`:
+
+- **opencode** reads that folder itself, so `opencode.json` says nothing about skills.
+- **Claude Code** reads only the `skills` folder of the profile it runs under.
+  `home/.chezmoiscripts/run_onchange_after_50-skills.sh.tmpl` links every skill into
+  `~/.claude-personal/skills/` and `~/.claude-work/skills/`, and removes the link of a skill
+  that is gone. It runs again when a skill is added or removed.
+
+In both I start one the same way: I ask for it ("commit this") and the model loads the skill.
+Claude Code also has `/<name>` (`/commit`), and opencode `@<name>`.
+
+Rules for writing one:
+
+- **Markdown only.** No `` !`command` `` lines and no `$ARGUMENTS`: Claude Code fills those in
+  and opencode does not. The skill tells the agent which commands to run, and calls my text
+  "the text the user gave with the request" (Claude Code adds it after the skill).
+- **Keep what it loads small.** A skill asks for a summary (`git status --short`,
+  `git diff --stat`) and a full diff only of a file the agent does not know. It never prints
+  a whole diff up front.
+- **A tool explains itself.** `ji` and `recap` skills start with `ji guide` and
+  `recap guide`, so their commands and formats are written down once, in the tool.
+- `description` decides when the model picks a skill up on its own. `commit`, `mr` and
+  `rmslop` say there that they run only when the user or a task brief asks.
+  `allowed-tools` and `argument-hint` are for Claude Code only; opencode ignores them.
+- A new skill appears after `chezmoi apply` and a new session. After renaming or removing
+  one, delete the old folder under `~/.agents/skills/` by hand.
+- Claude Code has a command of its own named `/recap`. A skill with a built-in's name is
+  still loaded when I ask for it, but pick another name for a new skill.
+
+| Skill | What it does |
+| --- | --- |
+| `commit` | One commit in the repository's own message style, only this session's work or what I name. Pushes only when the branch is exactly one commit ahead of its own remote branch; never rebases or forces. Reports the hash, the files and what is left. |
+| `mr` | Opens a GitLab merge request for the branch with `glab` and shows a preview; moves the Jira ticket of a `<type>/<number>-<slug>` branch to in-review. Later messages change it or comment on it. |
+| `ji` | The team's Jira tickets through `ji`: questions, create, move, comment, assign, fix version. Sets a fix version only when I name one. |
+| `glab` | Looks things up on GitLab in the work repository only, and changes nothing unless asked. |
+| `recap` | Writes the notes for the branch's recap page with the `recap` CLI and opens it. |
+| `rmslop` | Removes AI slop from what the branch changed. Edits, does not commit. |
+| `turul` | How to work on turul: `barn`, syncing code with `cs`, long jobs, the GPU, Docker. Facts about the machine are written in the skill, so update it when the machine or `cs` changes. |
+
+`skills/turul/turul-docker` is the one file that is not markdown: a script that starts
+Docker Desktop on turul and lives there as `~/.local/bin/turul-docker`. turul is not managed
+by chezmoi, so copy it over with `scp` after a change (the skill has the command).
+
 ## `ji`, the Jira CLI
 
 `ji` is the CLI of `jira-cli-bridge`, its own repository.
@@ -42,11 +93,9 @@ talks to Jira with my personal access token from the macOS Keychain (entry
 
 These work on this Mac but a new one does not get them from here:
 
-- **Slash commands and skills.** The `x` plugin for Claude Code (`~/.config/claude-plugins/x`,
-  used as `/x:<name>`) and the same commands for opencode (`~/.config/opencode/command/`). The
-  `claude()` wrapper passes the plugin when its folder is there. Their source is in the old
-  repository, `dotfiles-old`, until I decide how they are kept.
 - **The `ccmux` hooks** in both profiles (`hooks/ccmux-*.sh` and the `hooks` of
   `settings.json`): `ccmux` installs them itself.
 - **opencode's `plugins/atuin.ts`**: `atuin setup --only --agent-history` installs it.
-- **opencode's own skills** in `~/.config/opencode/skills/`.
+- **Skills that other tools install** (`rex`, `ardia`, `cua-driver`) in
+  `~/.config/opencode/skills/`, `~/.claude/skills/` and `~/.agents/skills/`. opencode reads
+  all three. Claude Code under a profile reads none of them.

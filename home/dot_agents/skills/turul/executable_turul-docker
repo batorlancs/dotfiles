@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# turul-docker: start Docker Desktop from inside WSL and wait until the engine answers.
+#
+# Lives on turul as ~/.local/bin/turul-docker. The source is in the dotfiles repo, next to
+# the `turul` skill (home/dot_agents/skills/turul/); copy it over with scp
+# after a change.
+#
+# Docker on turul is Docker Desktop for Windows. While it is stopped, WSL has no `docker`
+# command at all (/usr/bin/docker points into a mount that Docker Desktop provides), and
+# the WSL-side `docker desktop` plugin cannot reach it. Only the Windows docker.exe can
+# start it, so this script uses absolute paths and needs nothing on PATH.
+#
+#   turul-docker           same as `start`
+#   turul-docker start     start Docker Desktop if needed, wait for the engine (exit 1 on timeout)
+#   turul-docker status    print `running` or `stopped` (exit 1 when stopped)
+set -u
+
+win_docker="/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"
+timeout_s=180
+
+engine_up() {
+  [[ -x /usr/bin/docker ]] && /usr/bin/docker info >/dev/null 2>&1
+}
+
+case "${1:-start}" in
+  status)
+    if engine_up; then
+      echo running
+    else
+      echo stopped
+      exit 1
+    fi
+    ;;
+  start)
+    if engine_up; then
+      echo "docker: already running"
+      exit 0
+    fi
+    if [[ ! -x "$win_docker" ]]; then
+      echo "turul-docker: not found: $win_docker" >&2
+      exit 1
+    fi
+    echo "docker: starting Docker Desktop"
+    "$win_docker" desktop start >/dev/null 2>&1 ||
+      echo "turul-docker: 'docker.exe desktop start' failed, waiting for the engine anyway" >&2
+    SECONDS=0
+    until engine_up; do
+      if (( SECONDS >= timeout_s )); then
+        echo "turul-docker: the engine did not answer within ${timeout_s}s" >&2
+        exit 1
+      fi
+      sleep 3
+    done
+    echo "docker: running, $(/usr/bin/docker ps -q | wc -l) containers up"
+    ;;
+  *)
+    echo "Usage: turul-docker [start|status]" >&2
+    exit 2
+    ;;
+esac

@@ -7,14 +7,7 @@ claude() {
     print -u2 -P "%F{yellow}Bare 'claude' is disabled. Use %F{cyan}claudew%F{yellow} (work) or %F{cyan}claudep%F{yellow} (personal).%f"
     return 1
   fi
-  # My own slash commands are a local plugin, passed when it is there
-  # (docs/agents.md).
-  local plugin=~/.config/claude-plugins/x
-  if [[ -d $plugin ]]; then
-    command claude --plugin-dir "$plugin" "$@"
-  else
-    command claude "$@"
-  fi
+  command claude "$@"
 }
 
 # Get the IPv4 address of a Multipass VM

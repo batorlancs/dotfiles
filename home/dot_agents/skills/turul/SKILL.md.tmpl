@@ -1,0 +1,155 @@
+---
+name: turul
+description: Run work on "turul", the remote desktop PC (WSL2 Ubuntu, 32 threads, 30 GB RAM, RTX 4080 SUPER with CUDA, Docker) - run commands there, check, wake or sleep it with `barn`, copy code and results back and forth, and for {{ .private.work.repo }} sync the checkout with `cs`. Use when the user mentions turul (called desk before), the desktop, the remote machine or the GPU, or when a task needs a GPU, CUDA, a heavy Docker build or stack, or a long training or benchmark run that should not run on the Mac.
+---
+
+`turul` is the user's desktop PC: Ubuntu 24.04 in WSL2 on Windows, reached over Tailscale.
+You edit code on the Mac and run it on turul. Any project can run there; {{ .private.work.repo }} has
+extra tooling (`cs`, a prepared `~/{{ .private.work.short }}`), described in its own section.
+
+## Reaching it
+
+`barn` (on the Mac) knows turul; its computers are in `~/.config/barn/hosts.toml`. Key
+login works without a prompt. Run one command per call, never an interactive session (plain
+`barn turul` opens one):
+
+```sh
+barn turul run 'cd <dir> && <command>'
+```
+
+- It wakes turul first if it is asleep, sets the `PATH` that a non-interactive shell lacks
+  (`uv`, `just`, `pnpm`, `node`, `nvidia-smi`), and returns the command's exit code.
+- `barn turul status` shows load, memory, GPU, containers and what is running. Look there
+  before starting something heavy.
+- For `rsync` and `scp` use the address, `{{ .private.turul.ssh }}`; `barn turul wake` first
+  if it may be asleep.
+- There is no passwordless `sudo`. If something needs root, tell the user the command.
+- If it does not answer, run `barn turul doctor`, which checks every link and says what to
+  fix, and tell the user. Waking works from the home network only, and not from shutdown.
+- Put it to sleep only when the user asks: `barn turul sleep`, which refuses while something
+  is running, or `barn turul sleep --when-done`, which sleeps after 5 idle minutes
+  (`--cancel` takes it back). Never use `--force` unless the user says so.
+- Never turn it off and never restart it. `barn turul off` and `barn turul restart` are
+  the user's: they ask for a y at a terminal and refuse everything else. Do not go around
+  them (`shutdown`, the Windows way in, a terminal you made yourself). Off is the one
+  state that wake cannot undo, so "out of the way" always means `sleep`. If a restart
+  seems needed, say so and let the user run it.
+- WSL starts when the user logs in to Windows: the scheduled task "WSL SSH Proxy" runs
+  `C:\Users\NZXT\update-wsl-proxy.ps1`, which forwards port 22 to WSL and leaves a hidden
+  `sleep infinity` that keeps WSL running. Windows signs in by itself after a restart.
+- Windows itself has a second ssh server, the backup way in for when WSL does not answer:
+  `barn turul windows '<PowerShell command>'` (administrator rights, Tailscale only). Use
+  it only then, or for what cannot be done from inside WSL (`wsl --shutdown`). Everyday
+  work stays on the normal connection, and so do Windows commands that work from WSL
+  (`/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`). When Windows is on
+  and WSL is not, `barn turul doctor` prints the command that starts WSL again.
+- turul runs its own Rex server, which the Mac's Rex app opens sessions on. That server
+  reads only turul's `~/.config/rex/init.lua`, which is a copy of the Mac's
+  `~/.config/rex/nav.lua` (pane navigation only: turul has no nvim, lazygit or fd for the
+  rest of the config). After `nav.lua` changes, copy it there and run
+  `rex config reload` on turul:
+  `scp ~/.config/rex/nav.lua {{ .private.turul.ssh }}:.config/rex/init.lua`.
+
+## Getting code there
+
+For most projects copy the checkout with rsync into a directory of its own on turul, leaving
+out what turul should build itself:
+
+```sh
+rsync -az --exclude .git --exclude .venv --exclude node_modules ./ {{ .private.turul.ssh }}:<dir>/
+```
+
+Pick a new directory named after the project, or ask the user if one may already exist.
+Change code on the Mac and sync again rather than editing it on turul. To bring results back:
+`rsync -av {{ .private.turul.ssh }}:<dir>/<path> <local path>`.
+
+## {{ .private.work.repo }}: `cs` and `~/{{ .private.work.short }}`
+
+{{ .private.work.repo }} has its own sync command and a prepared copy on turul, so use those instead
+of plain rsync. `cs` (a script in `~/.local/bin`) rsyncs a checkout to `~/{{ .private.work.short }}` on turul.
+That is the only place the {{ .private.work.repo }} code lives there.
+
+- `cs -w` syncs the git checkout or worktree you are in. Use this one.
+- `cs` with no flag always syncs `~/code/{{ .private.work.short }}/base`, whatever directory you are in.
+- `cs -n` (with or without `-w`) is a dry run that lists what would change.
+
+What follows from how it works:
+
+- It is one-way with `--delete`. After a sync `~/{{ .private.work.short }}` is a copy of your checkout, and any
+  file edited or created there is overwritten or removed. So change code on the Mac, sync,
+  then run. Never edit code on turul.
+- There is one `~/{{ .private.work.short }}` for all checkouts. Syncing another worktree replaces the tree under
+  whatever is running there. Before the first sync of a session look for running work
+  (`tmux ls`, `docker ps`), and ask the user if something from another checkout is running.
+- Files in `.rsyncignore` are neither sent nor deleted: `.git`, `.venv`, `node_modules`,
+  `*.log`, `.env.seeder`, seeds, `backups/`. So turul keeps its own `.venv` and
+  `node_modules`. After a change to `uv.lock` or `pnpm-lock.yaml` run `uv sync` or
+  `pnpm install` there.
+- `~/{{ .private.work.short }}/.git` is an old, unrelated state. Do not run git on turul; commit on the Mac.
+
+## Long jobs
+
+A command dies with its ssh connection. Anything longer than a minute or two goes into a
+detached tmux session with a log, and you poll it:
+
+```sh
+barn turul run 'tmux new -d -s <name> "export PATH=...; cd <dir> && <command> 2>&1 | tee <name>.log"'
+barn turul run 'tmux ls; tail -n 30 <dir>/<name>.log'
+```
+
+Name the session after the task, tell the user the name, and kill it when the job is done
+(`tmux kill-session -t <name>`).
+
+## GPU
+
+One NVIDIA RTX 4080 SUPER with 16 GB of VRAM, CUDA through WSL (`nvidia-smi` is in
+`/usr/lib/wsl/lib`). Use it for training, inference and benchmarks instead of the Mac.
+
+- Check first: `nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv`.
+  The card is shared with whatever else the user runs. If it is busy, say so before starting.
+- Do not assume CUDA works in an environment, test it:
+  `.venv/bin/python -c "import torch; print(torch.__version__, torch.cuda.is_available())"`.
+  For {{ .private.work.repo }}: {{ .private.work.gpu_note }}
+- In Docker, pass the card with `docker run --gpus all ...`.
+- 16 GB is the limit. On an out-of-memory error lower the batch size or precision; do not
+  retry the same run.
+
+## Docker
+
+Docker on turul is Docker Desktop for Windows with WSL integration. There is no `dockerd`
+service in WSL, so `systemctl start docker` does nothing.
+
+- While Docker Desktop is stopped there is no `docker` command in WSL at all
+  (`command not found: docker`), because `/usr/bin/docker` points into a mount that Docker
+  Desktop provides. That error means "stopped", not "not installed".
+- Before using Docker, run the start script. It does nothing when the engine is up,
+  otherwise it starts Docker Desktop and waits until the engine answers (about 20-30 s):
+
+  ```sh
+  barn turul run '~/.local/bin/turul-docker'          # start if needed; exit 1 after 180 s without an engine
+  barn turul run '~/.local/bin/turul-docker status'   # prints running or stopped
+  ```
+
+  If it fails, tell the user. It may need them at the PC.
+- If the script is missing on turul, copy it there from this skill's folder, then
+  `chmod +x` it:
+  `scp ~/.agents/skills/turul/turul-docker {{ .private.turul.ssh }}:.local/bin/turul-docker`.
+  What it runs is
+  `"/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe" desktop start`. Only the
+  Windows `docker.exe` can do this; the WSL `docker desktop` plugin cannot reach Docker
+  Desktop.
+- Never stop or restart Docker Desktop unless the user asks: it takes down every container
+  on the machine. Containers with a restart policy come back on the next start.
+- Other containers run there that are not yours ({{ .private.turul.containers }}). Stop and remove only what you started. No `docker system prune`, no
+  `docker compose down -v` on a stack you did not start, no deleting volumes.
+- To reach a service on turul from the Mac, forward its port: `barn turul forward <port>`, or
+  `<local>:<remote>` (run it in the background).
+
+## Limits
+
+- Stay inside the directory of your task (`~/{{ .private.work.short }}` for {{ .private.work.repo }}). The rest of the home
+  directory ({{ .private.turul.leave_alone }}) is other work of the
+  user: read it if asked, change nothing.
+- The disk has plenty of room (about 850 GB free), but delete large files you created
+  (checkpoints, datasets, images) when they are no longer needed, or name them in your reply.
+- In your reply say what ran on turul, and what is still running there.

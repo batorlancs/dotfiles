@@ -1,0 +1,36 @@
+#!/bin/sh
+# My skills are deployed once, to ~/.agents/skills/<name> (docs/agents.md).
+# opencode reads that folder itself. Claude Code reads only the skills folder
+# of the profile it runs under, so each skill is linked into both profiles,
+# where it is /<name>. chezmoi runs this again when the list of skills changes.
+set -eu
+
+skills="{{ range (glob (joinPath .chezmoi.sourceDir "dot_agents/skills/*")) }}{{ base . }} {{ end }}"
+source="$HOME/.agents/skills"
+
+for profile in "$HOME/.claude-personal" "$HOME/.claude-work"; do
+  [ -d "$profile" ] || continue
+  mkdir -p "$profile/skills"
+
+  # A link from an earlier run to a skill that is no longer in the list
+  for link in "$profile"/skills/*; do
+    [ -L "$link" ] || continue
+    case "$(readlink "$link")" in
+      "$source"/*) ;;
+      *) continue ;;
+    esac
+    case " $skills " in
+      *" $(basename "$link") "*) ;;
+      *) rm "$link" ;;
+    esac
+  done
+
+  for name in $skills; do
+    link="$profile/skills/$name"
+    if [ -e "$link" ] && [ ! -L "$link" ]; then
+      echo "skills: $link is not a link, left as it is"
+      continue
+    fi
+    ln -sfn "$source/$name" "$link"
+  done
+done
