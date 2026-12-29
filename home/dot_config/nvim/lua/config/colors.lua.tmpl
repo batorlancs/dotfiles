@@ -1,0 +1,42 @@
+-- The one palette for the whole Neovim UI (Kanagawa Dragon, reduced).
+--
+-- Rendered by chezmoi from home/.chezmoidata/colors.toml in the dotfiles repo,
+-- the palette shared with Rex, macbar, yazi and the rest. Edit
+-- the tokens there, not the hex values here.
+--
+-- Every colour Neovim shows comes from here: themes.lua remaps kanagawa's own
+-- palette onto these names (so diagnostics, diffs, borders, search and the
+-- terminal palette all use them too), and the plugin files (snacks, mini,
+-- incline, pretty-hover) reference them directly. Keep this list short; if a
+-- new colour is needed, prefer reusing the closest one.
+return {
+  -- Backgrounds, darkest to lightest
+  bg1 = '{{ .colors.bg1 }}', -- editor/terminal background
+  bg_popup = '{{ .colors.bg_popup }}', -- floats, pickers, menus: a step above the editor
+  bg2 = '{{ .colors.bg2 }}', -- cursor line, indent guides, separators
+  bg3 = '{{ .colors.bg3 }}', -- selection, visual, borders, scope guides
+  bg4 = '{{ .colors.bg4 }}', -- pills (opaque)
+
+  -- Foregrounds, dimmest to brightest
+  ghost = '{{ .colors.ghost }}', -- line numbers (the current one is text)
+  comment = '{{ .colors.comment }}', -- comments and docstrings
+  faint = '{{ .colors.faint }}', -- whitespace, non-text
+  muted = '{{ .colors.muted }}', -- dim text, inactive items (neutral, was kanagawa's greenish gray)
+  subtext = '{{ .colors.subtext }}', -- secondary text, punctuation
+  text = '{{ .colors.text }}', -- main foreground
+
+  -- Accents (also kanagawa's syntax colours)
+  red = '{{ .colors.red }}', -- errors, delete, operators
+  orange = '{{ .colors.orange }}', -- constants, git change
+  yellow = '{{ .colors.yellow }}', -- warnings, search, identifiers
+  green = '{{ .colors.green }}', -- ok, add, strings
+  aqua = '{{ .colors.aqua }}', -- hints, types
+  blue = '{{ .colors.blue }}', -- info, functions
+  violet = '{{ .colors.violet }}', -- keywords, specials, links
+  pink = '{{ .colors.pink }}', -- numbers
+
+  -- Diff backgrounds (the only tinted backgrounds)
+  diff_add = '{{ .colors.diff_add }}',
+  diff_delete = '{{ .colors.diff_delete }}',
+  diff_text = '{{ .colors.diff_text }}', -- changed text, LSP references
+}

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Build what the Helium theme needs besides its manifest, after the theme changes.
+#
+# The hashes below change with the palette and with the manifest template.
+# colors.toml sha256: {{ include ".chezmoidata/colors.toml" | sha256sum }}
+# manifest.json.tmpl sha256: {{ include "dot_config/helium/theme/manifest.json.tmpl" | sha256sum }}
+set -u
+
+dir="$HOME/.config/helium/theme"
+mkdir -p "$dir"
+
+# The toolbar image is what highlights the active tab. Chromium paints the
+# active tab and the toolbar with the same image, one image row per point,
+# starting 16 points above the window's top (measured). The tab strip ends and
+# the toolbar starts at point 31, which is row 47: the rows above it are the
+# highlight, which only the active tab shows, the rest is the toolbar colour.
+# The image repeats after its height, so it is tall.
+if command -v magick >/dev/null 2>&1; then
+  magick -size 16x1200 'xc:{{ .colors.bg_term }}' -fill '{{ .colors.bg3 }}' \
+    -draw 'rectangle 0,0 15,46' "PNG24:$dir/toolbar.png"
+else
+  printf 'helium-theme: magick is missing, toolbar.png not built (no active tab highlight)\n'
+fi
+
+# Chromium compiles a theme into "Cached Theme.pak" inside the theme's folder
+# and keeps using it, so a changed theme does nothing until it is gone.
+rm -f "$dir/Cached Theme.pak"
+printf 'helium-theme: load ~/.config/helium/theme again (helium://extensions, Load unpacked)\n'

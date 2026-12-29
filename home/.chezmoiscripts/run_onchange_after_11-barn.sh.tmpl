@@ -1,0 +1,11 @@
+#!/bin/sh
+# Build barn from its source in this repository (tools/barn) and install it as
+# ~/.local/bin/barn. chezmoi runs this again whenever the source changes:
+# {{ output "sh" "-c" (printf "cd '%s/tools/barn' && cat run package.* src/* | shasum -a 256" .chezmoi.workingTree) | trim }}
+set -eu
+
+if [ ! -x "$HOME/.blood/bin/blood" ]; then
+  echo "barn: Blood is not installed in ~/.blood; install it, then run {{ .chezmoi.workingTree }}/tools/barn/run"
+  exit 0
+fi
+"{{ .chezmoi.workingTree }}/tools/barn/run"

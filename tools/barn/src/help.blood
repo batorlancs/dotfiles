@@ -1,0 +1,119 @@
+/// The help is a Markdown document: in a terminal glow draws it, elsewhere it is printed as it is.
+/// glow does not wrap a code block, so keep the lines in one under 72 characters.
+namespace barn
+
+priv const HELP_TOP: str = r##"# barn
+
+Which of my computers are on, and a way to work on one of them.
+
+## Usage
+
+```sh
+barn                       # every computer: on or not, what it is doing
+barn <computer>            # connect to it (offers to wake it first)
+barn <computer> <action>   # one action on one computer
+barn all <action>          # the same on every one, for an action with ✓
+```
+
+## Actions
+
+"##
+priv const HELP_OPTIONS: str = r##"
+
+- `sleep --force` does not ask
+- `sleep --when-done` waits for 5 minutes with nothing to do there
+- `sleep --cancel` takes `--when-done` back
+- `forward 8080:80` when the port has another number on this Mac
+- `screen --pair` once per computer: a PIN to type on its Sunshine page
+
+> `off` and `restart` ask for a **y**, so they work only at a terminal. Off is
+> not sleep: wake does not reach the computer then, only its power button.
+
+## Computers
+
+"##
+priv const HELP_EXAMPLES: str = r##"
+
+## Examples
+
+```sh
+"##
+priv const HELP_END: str = r##"
+```"##
+
+/// glow wraps a row that is longer than the table: 45 characters fit in 80 columns.
+priv const ACTION_HELP: [(str, str); 10] = [
+    ("status", "load, memory, disk, GPU and what is running"),
+    ("doctor", "check every link between this Mac and it"),
+    ("wake", "wake it from sleep and wait until ssh answers"),
+    ("sleep", "put it to sleep; asks first when it is busy"),
+    ("restart", "restart it and wait until ssh answers"),
+    ("off", "turn it off"),
+    ("run <command>", "run one command there (wakes it if needed)"),
+    ("forward <port>...", "its port on this Mac's localhost, until ctrl-c"),
+    ("screen", "its desktop in a window (Moonlight)"),
+    ("windows [<command>]", "the backup way in when WSL does not answer"),
+]
+
+/// `@` is the first computer's name.
+priv const EXAMPLES: [(str, str); 6] = [
+    ("barn @", "a shell on @"),
+    ("barn @ sleep", "put @ to sleep"),
+    ("barn all sleep --when-done", "each one sleeps once its work is done"),
+    ("barn all wake", "wake every one that is asleep"),
+    ("barn @ run nvidia-smi", "one command on @"),
+    ("barn @ forward 8080", "its port 8080 as localhost:8080 here"),
+]
+
+priv fn action_table() -> str {
+    let width: u64 = 0
+    for (action, _) in ACTION_HELP { width = std.num.max(width, wide(action) + 2) }
+    let out = "| ${pad_end("action", width)} | all | what it does |\n|${"-".repeat(width + 2)}|:---:|---|"
+    for (action, text) in ACTION_HELP {
+        let mark = if is_in(EVERY, action.split(" ")[0]) { "✓" } else { " " }
+        out.push("\n| ${pad_end("`$action`", width)} |  $mark  | $text |")
+    }
+    out
+}
+
+pub fn help_text(hosts: Vec<Host>, short: Vec<str>) -> str {
+    let one = if hosts.is_empty() { "<computer>" } else { hosts[0].name.clone() }
+    let computers: Vec<str> = []
+    for h in hosts { computers.push("- **${h.name}** ${h.about}".trim_end()) }
+    let note = "They are listed in `~/.config/barn/hosts.toml`."
+    if short.len() > 0 {
+        let ticked: Vec<str> = []
+        for s in short { ticked.push("`$s`") }
+        let are = if short.len() == 1 { "is a command" } else { "are commands" }
+        note.push(" ${join(ticked, " and ")} $are too: `${short[0]} sleep` is `barn ${short[0]} sleep`.")
+    }
+    let width: u64 = 0
+    for (command, _) in EXAMPLES { width = std.num.max(width, wide(command.replace("@", one))) }
+    let examples: Vec<str> = []
+    for (command, text) in EXAMPLES {
+        examples.push("${pad_end(command.replace("@", one), width)}   # ${text.replace("@", one)}")
+    }
+    let out = "$HELP_TOP${action_table()}$HELP_OPTIONS"
+    out.push(if computers.is_empty() { "None yet." } else { join(computers, "\n") })
+    out.push("\n\n${join(wrap(note, 80), "\n")}")
+    out.push("$HELP_EXAMPLES${join(examples, "\n")}$HELP_END")
+    out
+}
+
+pub fn show_help(ctx: Ctx, hosts: Vec<Host>) needs { Front } {
+    let short: Vec<str> = []
+    for h in hosts { if std.sys.which(h.name, .AllowScripts).is_some() { short.push(h.name.clone()) } }
+    let text = help_text(hosts, short)
+    if ctx.cell.is_some() && hosts.len() > 0 { put("${lineup(ctx, hosts).show(ctx, 0, [])}\n") }
+    if ctx.out_tty && std.sys.which("glow", .AllowScripts) is .Some(glow) {
+        let style = if std.sys.Fs.exists(ctx.help_style) ?? false { ctx.help_style.clone() } else { "dark" }
+        // Its output is taken and printed from here: writing to the terminal itself, glow first
+        // asks it for its colours and waits for the answer.
+        let r = Machine.run([glow, "-s", style, "-w", "${std.num.min(ctx.columns, 90)}", "-"], text, 0)
+        if r is .Some(drawn) && drawn.code == 0 {
+            say(drawn.out.trim_bytes { b => b == '\n' })
+            return
+        }
+    }
+    say(text)
+}

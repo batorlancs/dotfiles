@@ -1,0 +1,15 @@
+# prepend_keymap merges with Yazi's defaults — nvim stays the default opener.
+
+# `q` quits and leaves your shell where it started: `--no-cwd-file` skips
+# writing the cwd file, so the `y` wrapper in .zshrc has nothing to cd into.
+[[mgr.prepend_keymap]]
+on   = "q"
+run  = "quit --no-cwd-file"
+desc = "Quit without changing the shell's directory"
+
+# `Q` quits and writes the viewed directory to Yazi's cwd file; the `y`
+# wrapper reads it and cd's your shell there.
+[[mgr.prepend_keymap]]
+on   = "Q"
+run  = "quit"
+desc = "Quit and cd shell into the current directory"

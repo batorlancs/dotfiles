@@ -1,0 +1,56 @@
+/// The picture of a computer that has none in hosts.toml: a monitor, in the same words.
+namespace barn
+
+pub const MONITOR: str = r##"
+colors = { d = "#3b3f45", f = "#6f757d", h = "#9aa1a9", s = "#2f5d73", b = "#4f8fa8", l = "#9fd0e0", o = "#1b1f24", n = "#262b31" }
+pixels = """
+..hhhhhhhhhhhhhhhhhhhhhh..
+.hffffffffffffffffffffffh.
+.hfddddddddddddddddddddfh.
+.hfdbbbbbbbbbbbbbbbbbbdfh.
+.hfdblllbbbbbbbbbbbbbsdfh.
+.hfdbllbbbbbbbbbbbbbssdfh.
+.hfdblbbbbbbbbbbbbbbssdfh.
+.hfdbbbbbbbbbbbbbbbsssdfh.
+.hfdbbbbbbbbbbbbbbssssdfh.
+.hfdbbbbbbbbbbbbbsssssdfh.
+.hfdbbbbbbbbbbbbssssssdfh.
+.hfdbbbbbbbbbbbsssssssdfh.
+.hfdbbbbbbbbbbssssssssdfh.
+.hfddddddddddddddddddddfh.
+.hffffffffffffffffffffffh.
+..ffffffffffffffffffffff..
+...........dffd...........
+...........dffd...........
+...........dffd...........
+.........dffffffd.........
+.......hhffffffffff.......
+.......dddddddddddd.......
+"""
+asleep = """
+..hhhhhhhhhhhhhhhhhhhhhh..
+.hffffffffffffffffffffffh.
+.hfddddddddddddddddddddfh.
+.hfdoooooooooooooooooodfh.
+.hfdonnnoooooooooooooodfh.
+.hfdonnooooooooooooooodfh.
+.hfdonoooooooooooooooodfh.
+.hfdoooooooooooooooooodfh.
+.hfdoooooooooooooooooodfh.
+.hfdoooooooooooooooooodfh.
+.hfdoooooooooooooooooodfh.
+.hfdoooooooooooooooooodfh.
+.hfdoooooooooooooooooodfh.
+.hfddddddddddddddddddddfh.
+.hffffffffffffffffffffffh.
+..ffffffffffffffffffffff..
+...........dffd...........
+...........dffd...........
+...........dffd...........
+.........dffffffd.........
+.......hhffffffffff.......
+.......dddddddddddd.......
+"""
+# Its screen comes on as a line first.
+waking = [["5 8 llllllllllllllll"], ["5 6 bbbbbbbbbbbbbbbb", "5 7 bbbbbbbbbbbbbbbb", "5 8 llllllllllllllll", "5 9 bbbbbbbbbbbbbbbb", "5 10 bbbbbbbbbbbbbbbb"]]
+"##

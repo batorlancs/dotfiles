@@ -1,0 +1,645 @@
+/*
+ * markdown-preview.nvim page style (g:mkdp_markdown_css): the page looks like a
+ * recap page (~/code/recap, app/src/styles.css). Its font (Inter, 15px, tight),
+ * its greys and blue accent, bordered code chips, tables with lines only under the
+ * rows, diagrams on a dotted canvas, a sun/moon button for the theme.
+ *
+ * Not the system palette, on purpose: the two variable blocks below are recap's own,
+ * copied from its styles.css (there :root is light and [data-theme="dark"] dark).
+ * When recap's colours change, copy the two blocks again. highlight.css uses the
+ * same variables.
+ *
+ * Two modes. Dark is the default; the plugin's own toggle switches to light: it
+ * sets data-theme on <main>, and it is only in the page while the pointer is over
+ * the header (the file name row), so that is where the button shows up. A page
+ * always opens dark (g:mkdp_theme); the plugin does not keep the choice.
+ *
+ * This file is a chezmoi template only to put the font into it: the plugin serves
+ * nothing but its own files and these two stylesheets, so Inter (the two .woff2
+ * files beside this one, from recap's @fontsource-variable/inter, OFL-1.1) is
+ * embedded as data. Nothing else here is templated.
+ *
+ * Loaded after the plugin's page.css, so it also restyles the page around the
+ * document (its variables, the header and the light/dark toggle).
+ */
+
+@font-face {
+  font-family: "Inter Variable";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("data:font/woff2;base64,{{ include "dot_config/nvim/markdown-preview/inter-latin-wght-normal.woff2" | b64enc }}") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter Variable";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("data:font/woff2;base64,{{ include "dot_config/nvim/markdown-preview/inter-latin-ext-wght-normal.woff2" | b64enc }}") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* recap's dark theme */
+:root {
+  --bg: #1b1b1b;
+  --surface: #1b1b1b;
+  --chip: #2e2e2e;
+  --chip-hover: #3d3d3d;
+  --canvas: #151515;
+  --dot: #1f1f1f;
+  --node: #252525;
+  --sunken: #252525;
+  --ink: #e3e3e3;
+  --soft: #c8c8c8;
+  --muted: #999999;
+  --faint: #6f6f6f;
+  --line: #333333;
+  --accent: #8fa8ff;
+  --accent-soft: #1c2338;
+  --add: #82bb97;
+  --add-bg: #1f2a24;
+  --del: #d99089;
+  --del-bg: #2f2323;
+  --warn: #e3b55a;
+  --warn-bg: #33290f;
+  --sel: #57501f;
+  --hl-key: #c49bf0;
+  --hl-str: #8fd0a4;
+  --hl-num: #e8b06a;
+  --hl-com: #8c8c8c;
+  --hl-fn: #8fa8ff;
+  --hl-type: #6fc7d1;
+
+  color-scheme: dark;
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "OpenMono Nerd Condensed", "OpenMono Nerd", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* recap's light theme */
+:root:has(main[data-theme="light"]) {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --chip: #f1f1f1;
+  --chip-hover: #e4e4e4;
+  --canvas: #f5f5f5;
+  --dot: #dcdcdc;
+  --node: #ffffff;
+  --sunken: #f4f4f4;
+  --ink: #171717;
+  --soft: #404040;
+  --muted: #737373;
+  --faint: #a3a3a3;
+  --line: #e5e5e5;
+  --accent: #2f55c8;
+  --accent-soft: #e9eefb;
+  --add: #2e7a50;
+  --add-bg: #eef7f1;
+  --del: #b04a42;
+  --del-bg: #fbf0ee;
+  --warn: #8a5a00;
+  --warn-bg: #fbf1d9;
+  --sel: #fff3bf;
+  --hl-key: #7b3fb5;
+  --hl-str: #1c7a43;
+  --hl-num: #a85a00;
+  --hl-com: #8a8a8a;
+  --hl-fn: #2f55c8;
+  --hl-type: #0d7480;
+
+  color-scheme: light;
+}
+
+:root,
+[data-theme] {
+  /* page.css */
+  --foreground-color: var(--ink);
+  --background-color: var(--bg);
+  --border-color: var(--line);
+  --secondary-background-color: var(--bg);
+}
+
+html {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.4;
+  letter-spacing: -0.011em;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  /* Light text on a dark page looks heavier than it is without this. */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv11", "ss03";
+}
+
+/* Loads Inter with the page. The document comes later, over a socket, and Mermaid
+   measures its labels the moment it arrives: the font has to be there by then. */
+body::after {
+  content: ".";
+  position: absolute;
+  font: 1px var(--font-sans);
+  opacity: 0;
+  pointer-events: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* the page around the document */
+#page-ctn {
+  max-width: 64rem;
+  padding: 1.5rem 2rem 2rem;
+  color: var(--ink);
+}
+
+/* the header: recap's top line, the file name in mono and the theme button */
+#page-header {
+  align-items: flex-start;
+  gap: 0.25rem;
+  min-height: 1.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  line-height: 1.25rem;
+}
+
+#page-header h3 {
+  min-width: 0;
+  padding: 0;
+  font-size: 0.75rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+#page-header svg {
+  width: 13px;
+  height: 13px;
+  margin-right: 0.375rem;
+  fill: var(--muted);
+}
+
+/* the toggle: the plugin's "Dark Mode" checkbox drawn as recap's icon button,
+   a sun in dark mode and a moon in light mode (Lucide's, as masks) */
+#toggle-theme {
+  float: none;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: -0.25rem 0;
+  border-radius: 4px;
+  color: var(--muted);
+}
+
+#toggle-theme:hover {
+  background: var(--sunken);
+  color: var(--ink);
+}
+
+#toggle-theme input,
+#toggle-theme span {
+  display: none;
+}
+
+#toggle-theme::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  background: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Cpath d='M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41'/%3E%3C/svg%3E");
+}
+
+:root:has(main[data-theme="light"]) #toggle-theme::before {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z'/%3E%3C/svg%3E");
+}
+
+/* the document: recap's .md, with a heading scale for a whole document */
+.markdown-body {
+  padding: 0.25rem 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  line-height: 1.4;
+  word-wrap: break-word;
+}
+
+.markdown-body * {
+  box-sizing: border-box;
+}
+
+.markdown-body > :first-child {
+  margin-top: 0 !important;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0 !important;
+}
+
+.markdown-body p,
+.markdown-body ul,
+.markdown-body ol,
+.markdown-body dl,
+.markdown-body details {
+  margin: 0.7em 0;
+}
+
+/* headings: the title like recap's, h2 its section heading, the rest its .md ones */
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  margin: 1.5em 0 0.4em;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.375;
+  color: var(--ink);
+}
+
+.markdown-body h1 {
+  margin: 2.5rem 0 0.6rem;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+
+.markdown-body h2 {
+  margin: 2.5rem 0 0.5rem;
+  font-size: 1.15rem;
+  letter-spacing: -0.025em;
+}
+
+.markdown-body h4 {
+  font-size: 0.93em;
+  color: var(--soft);
+}
+
+.markdown-body h5,
+.markdown-body h6 {
+  font-size: 0.93em;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.markdown-body .anchor {
+  float: left;
+  margin-left: -20px;
+  padding-right: 4px;
+  line-height: inherit;
+  visibility: hidden;
+}
+
+.markdown-body .anchor svg {
+  fill: var(--faint);
+  vertical-align: middle;
+}
+
+.markdown-body h1:hover .anchor,
+.markdown-body h2:hover .anchor,
+.markdown-body h3:hover .anchor,
+.markdown-body h4:hover .anchor,
+.markdown-body h5:hover .anchor,
+.markdown-body h6:hover .anchor {
+  visibility: visible;
+}
+
+/* inline text */
+.markdown-body strong,
+.markdown-body b {
+  font-weight: 600;
+}
+
+.markdown-body em,
+.markdown-body i {
+  font-style: italic;
+}
+
+.markdown-body del,
+.markdown-body s {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.markdown-body mark {
+  padding: 0 2px;
+  border-radius: 2px;
+  background: var(--sel);
+  color: inherit;
+}
+
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  background: transparent;
+}
+
+.markdown-body a.anchor {
+  text-decoration: none;
+}
+
+.markdown-body hr {
+  height: 0;
+  margin: 2rem 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+/* lists */
+.markdown-body ol,
+.markdown-body ul {
+  padding-left: 1.3em;
+}
+
+.markdown-body ul {
+  list-style: disc;
+}
+
+.markdown-body ol {
+  list-style: decimal;
+}
+
+.markdown-body ul ul,
+.markdown-body ol ul {
+  list-style: circle;
+}
+
+.markdown-body ul ul,
+.markdown-body ol ul,
+.markdown-body ul ol,
+.markdown-body ol ol {
+  margin: 0.2em 0;
+}
+
+.markdown-body li {
+  margin: 0.4em 0;
+}
+
+.markdown-body .table-of-contents ol {
+  list-style: none;
+}
+
+.markdown-body .table-of-contents > ol {
+  padding-left: 0;
+}
+
+.markdown-body .task-list-item {
+  list-style-type: none;
+}
+
+.markdown-body .task-list-item::marker {
+  content: "";
+}
+
+.markdown-body .task-list-item input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  margin: 0 0.5em 0.15em -1.3em;
+  vertical-align: middle;
+  border: 1px solid var(--muted);
+  border-radius: 3px;
+  background: transparent;
+}
+
+.markdown-body .task-list-item input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.markdown-body .task-list-item input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+/* definition lists */
+.markdown-body dl dt {
+  font-weight: 600;
+}
+
+.markdown-body dl dd {
+  margin: 0 0 0.7em 1.3em;
+  color: var(--soft);
+}
+
+.markdown-body blockquote {
+  margin: 0.8em 0;
+  padding-left: 0.9em;
+  border-left: 2px solid var(--line);
+  color: var(--soft);
+}
+
+.markdown-body blockquote > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* code: a bordered chip inline, a sunken box for a block */
+.markdown-body code,
+.markdown-body kbd,
+.markdown-body samp,
+.markdown-body tt,
+.markdown-body pre {
+  font-family: var(--font-mono);
+}
+
+.markdown-body :not(pre) > code {
+  padding: 0 0.35em;
+  font-size: 0.875em;
+  background: var(--chip);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.markdown-body pre {
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+  tab-size: 4;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  word-wrap: normal;
+}
+
+.markdown-body pre code {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  white-space: pre;
+  word-wrap: normal;
+  overflow: initial;
+}
+
+.markdown-body kbd {
+  display: inline-block;
+  padding: 0 0.4em;
+  font-size: 0.8em;
+  line-height: 1.5;
+  vertical-align: 0.05em;
+  background: var(--chip);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+
+/* tables: a line under each row, a quiet header, the first column stronger */
+.markdown-body table {
+  display: block;
+  margin: 1em 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 0.93em;
+  line-height: 1.35;
+}
+
+.markdown-body table th,
+.markdown-body table td {
+  padding: 0.5em 0.9em 0.5em 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown-body table th {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 0.9em;
+  white-space: nowrap;
+}
+
+.markdown-body table td:first-child {
+  font-weight: 500;
+}
+
+.markdown-body table tr:last-child td {
+  border-bottom: 0;
+}
+
+/* images, details, footnotes */
+.markdown-body img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 0.375rem;
+}
+
+.markdown-body details summary {
+  cursor: pointer;
+}
+
+.markdown-body .footnotes {
+  font-size: 0.93em;
+  color: var(--soft);
+}
+
+/* diagrams: a bordered, dotted canvas a step away from the page, the picture
+   fitted to its width */
+.markdown-body .mermaid {
+  --paint-canvas: var(--canvas);
+  --paint-dot: var(--dot);
+  --paint-line: var(--line);
+  --paint-node: var(--node);
+  margin: 0.5rem 0;
+  padding: 1rem;
+  overflow: hidden;
+  border: 1px solid var(--paint-line);
+  border-radius: 0.375rem;
+  background-color: var(--paint-canvas);
+  background-image: radial-gradient(var(--paint-dot) 1px, transparent 1.2px);
+  background-size: 14px 14px;
+  background-position: 7px 7px;
+}
+
+.markdown-body .mermaid svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+}
+
+.markdown-body .mermaid svg * {
+  filter: none !important;
+}
+
+/* Mermaid draws once, in the dark colours Neovim passes it (maid in
+   plugins/lang/markdown-preview.lua), and the toggle does not draw again. So in
+   light mode the whole box is inverted (the second filter turns a diagram's own
+   colours back to their hue), and the canvas, dots, border and node fill are given
+   inverted, so that they come out as the light ones. */
+:root:has(main[data-theme="light"]) .markdown-body .mermaid {
+  --paint-canvas: rgb(from var(--canvas) calc(255 - r) calc(255 - g) calc(255 - b));
+  --paint-dot: rgb(from var(--dot) calc(255 - r) calc(255 - g) calc(255 - b));
+  --paint-line: rgb(from var(--line) calc(255 - r) calc(255 - g) calc(255 - b));
+  --paint-node: rgb(from var(--node) calc(255 - r) calc(255 - g) calc(255 - b));
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* the fills the picture has from Mermaid: the same colours in dark mode, the light
+   ones in light mode (a diagram's own classDef and style colours still win) */
+.markdown-body .mermaid .label-container,
+.markdown-body .mermaid rect.actor,
+.markdown-body .mermaid rect.note {
+  fill: var(--paint-node) !important;
+}
+
+.markdown-body .mermaid .edgeLabel,
+.markdown-body .mermaid .edgeLabel p,
+.markdown-body .mermaid .labelBkg {
+  background-color: var(--paint-canvas) !important;
+}
+
+.markdown-body .flowchart,
+.markdown-body .sequence-diagrams,
+.markdown-body .dot {
+  margin: 0.7em 0;
+  text-align: center;
+}
+
+.markdown-body .katex {
+  color: inherit;
+}
+
+/* scrollbars, so the page has no bright edge */
+* {
+  scrollbar-color: var(--line) transparent;
+}

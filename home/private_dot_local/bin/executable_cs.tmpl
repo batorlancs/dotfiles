@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# cs - sync an {{ .private.work.repo }} checkout to ~/{{ .private.work.short }} on turul with rsync.
+# With no flags it syncs ~/code/{{ .private.work.short }}/base; `cs -w` syncs the worktree you are in.
+
+source_dir="$HOME/code/{{ .private.work.short }}/base"
+destination="{{ .private.turul.ssh }}:{{ .private.work.short }}"
+exclude_file="$HOME/code/{{ .private.work.short }}/base/.rsyncignore"
+dry_run=false
+
+while (( $# )); do
+  case "$1" in
+    -w|--worktree)
+      source_dir="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+        echo 'cs: --worktree must be run inside a Git worktree' >&2
+        exit 1
+      }
+      ;;
+    -n|--dry-run)
+      dry_run=true
+      ;;
+    -h|--help)
+      echo 'Usage: cs [-w|--worktree] [-n|--dry-run]'
+      echo '  no flags     sync ~/code/{{ .private.work.short }}/base (original behavior)'
+      echo '  -w            sync the current Git worktree'
+      exit 0
+      ;;
+    *)
+      echo "cs: unknown option: $1" >&2
+      echo 'Usage: cs [-w|--worktree] [-n|--dry-run]' >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+[[ -f "$source_dir/.rsyncignore" ]] && exclude_file="$source_dir/.rsyncignore"
+
+args=(-av --whole-file --delete --partial)
+[[ -f "$exclude_file" ]] && args+=(--exclude-from="$exclude_file")
+$dry_run && args+=(--dry-run)
+
+echo "Syncing: $source_dir/ -> $destination"
+rsync "${args[@]}" "$source_dir/" "$destination"

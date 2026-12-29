@@ -1,0 +1,44 @@
+# pick's default theme, from the shared palette (.chezmoidata/colors.toml).
+# pick watches this folder and shows a change at once. What is left out
+# (sizes, fonts) comes from the theme of the same name built into pick.
+#
+# The panel is Liquid Glass with the surface colour laid into it: glass_tint
+# is how much, 0 for clear glass, and material = "solid" for no glass at all.
+# A colour may end in /percent for its opacity. The quiet text colours are the
+# text colour at an opacity, so they keep their distance from whatever shows
+# through the glass.
+name = "Kanagawa Dragon"
+appearance = "dark"
+material = "glass"
+glass_tint = 0.62
+
+[colors]
+surface = "{{ .colors.bg4 }}"
+raised = "{{ .colors.text }}/9"
+selection = "{{ .colors.text }}/13"
+menu = "{{ .colors.bg0 }}/40"
+border = "{{ .colors.text }}/14"
+separator = "{{ .colors.text }}/10"
+text = "{{ .colors.text }}"
+subtext = "{{ .colors.subtext }}"
+muted = "{{ .colors.text }}/55"
+faint = "{{ .colors.text }}/48"
+accent = "{{ .colors.blue }}"
+success = "{{ .colors.green }}"
+warning = "{{ .colors.yellow }}"
+danger = "{{ .colors.red }}"
+info = "{{ .colors.aqua }}"
+# What session art (~/.config/rex/art) is drawn in: four from dark to light,
+# and eight colours.
+ink = "{{ .colors.bg0 }}"
+gray = "{{ .colors.muted }}"
+silver = "{{ .colors.subtext }}"
+white = "{{ .colors.text }}"
+red = "{{ .colors.red }}"
+orange = "{{ .colors.orange }}"
+yellow = "{{ .colors.yellow }}"
+green = "{{ .colors.green }}"
+aqua = "{{ .colors.aqua }}"
+blue = "{{ .colors.blue }}"
+violet = "{{ .colors.violet }}"
+pink = "{{ .colors.pink }}"

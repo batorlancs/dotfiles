@@ -1,0 +1,6 @@
+{{- /*
+  Keeps Spaceman's Fullscreen Layout on for the workspaces named in the plist's
+  arguments: docs/spaceman.md. The command is a script of this repository, so
+  the agent is loaded again when the script changes too.
+*/ -}}
+{{ template "launch-agent.sh" (dict "name" "spaceman-fullscreen" "watch" (list "private_dot_local/bin/executable_spaceman-fullscreen")) }}

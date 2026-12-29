@@ -1,0 +1,114 @@
+/// Everything barn does to the world outside this Mac goes through `Machine`, so a test can be
+/// the other computer: see `machine_fake_tests.blood`.
+namespace barn
+
+/// What a program said. `code` is its exit status, or minus the signal that ended it.
+pub struct Ran { code: i64, out: str, err: str }
+
+pub shareable service Machine default Machine.Live {
+    /// Runs a program with `input` as its stdin, for at most `secs` seconds (0 for no limit).
+    /// `.None` when it could not start or ran out of time.
+    fn run(argv: Vec<str>, input: str, secs: u64) -> Option<Ran>
+    /// Runs a program with this terminal as its own and gives its exit status.
+    fn call(argv: Vec<str>) -> i64
+    /// Starts a program and does not wait for it; `apart` lets it outlive this terminal.
+    fn start(argv: Vec<str>, apart: bool) -> Option<u64>
+    fn stop(pid: u64)
+    /// Whether something accepts a connection there within 3 seconds.
+    fn answers(ip: str, port: u16) -> bool
+    /// This Mac's IPv4 addresses.
+    fn addresses() -> Vec<str>
+    /// Sends a packet to port 9 of `ip` from the address `mine`.
+    fn send(mine: str, ip: str, packet: Vec<u8>) -> bool
+}
+
+priv fn code_of(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code(code) => code.to_i64(),
+        .Signal(number) => 0 - number.to_i64(),
+        .Unknown => 1,
+    }
+}
+
+priv fn feed(argv: Vec<str>, input: str, secs: u64) -> Ran needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(argv)
+    if secs > 0 { std.sys.timeout(mut cmd, secs * 1_000_000_000) }
+    // In barn's own group, so that ctrl-c reaches it too.
+    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: if input.is_empty() { .Null } else { .Pipe },
+        stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
+    })?
+    // One that ends without reading its input says why on stderr.
+    if !input.is_empty() { let _ = try c.write_all(input) }
+    let out = std.sys.IoChild.close(move c)?
+    if out.timed_out { fail std.sys.io(.TimedOut, argv[0]) }
+    Ran { code: code_of(out.status), out: out.stdout.clone(), err: out.stderr.clone() }
+}
+
+priv fn call_here(argv: Vec<str>) -> i64 needs { std.sys.Process } fails { std.sys.IoError } {
+    let words: Vec<std.bytes.Bytes> = []
+    for a in argv { words.push(std.text.into_bytes(a.clone())) }
+    code_of(std.sys.run_raw_inherit(std.sys.RawCommand.new(move words), std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    })?)
+}
+
+priv fn start_here(argv: Vec<str>, apart: bool) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.spawn_io(std.sys.argv_command(argv), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: apart, reset_sigpipe: true, detached: apart,
+    })?
+    match move std.sys.IoChild.detach(move c) {
+        .Ok(pid) => pid.to_u64(),
+        .Err(std.sys.IoDetachError { child, .. }) => {
+            std.sys.IoChild.abort(move child)
+            0
+        }
+    }
+}
+
+priv fn connects(ip: str, port: u16) -> bool needs { std.sys.Net, std.sys.Dns } {
+    let ips: Vec<str> = if (try std.sys.Ipv4Addr.parse(ip)) is .Ok(_) { [ip.clone()] } else { std.sys.Dns.resolve(ip) ?? [] }
+    for one in ips {
+        let r = try {
+            let at = std.sys.SocketAddr.parse_ip(one, port)?
+            let fd = std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 3, nsec: 0 }))?
+            std.sys.Net.close_quiet(move fd)
+            true
+        } catch {
+            std.Malformed { .. } => false,
+            std.sys.IoError { .. } => false,
+        }
+        if r { return true }
+    }
+    false
+}
+
+priv fn send_one(mine: str, ip: str, packet: Vec<u8>) needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Net.socket(.V4, .Datagram)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_broadcast(fd, true)?
+    std.sys.Net.bind(fd, std.sys.SocketAddr.parse_ip(mine, 0)?)?
+    let _ = std.sys.Net.send_to(fd, std.sys.SocketAddr.parse_ip(ip, 9)?, packet)?
+}
+
+pub layer Machine.Live: Machine needs { std.sys.Process, std.sys.Net, std.sys.Dns } {
+    fn run(argv: Vec<str>, input: str, secs: u64) -> Option<Ran> { (try feed(argv, input, secs)).ok() }
+    fn call(argv: Vec<str>) -> i64 { call_here(argv) ?? 127 }
+    fn start(argv: Vec<str>, apart: bool) -> Option<u64> { (try start_here(argv, apart)).ok() }
+    fn stop(pid: u64) { let _ = try std.sys.Process.kill(pid, 15) }
+    fn answers(ip: str, port: u16) -> bool { connects(ip, port) }
+    fn addresses() -> Vec<str> {
+        let out: Vec<str> = []
+        for a in std.sys.Net.local_addrs() ?? [] { out.push(a.text()) }
+        out
+    }
+    fn send(mine: str, ip: str, packet: Vec<u8>) -> bool {
+        try {
+            send_one(mine, ip, packet)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+    }
+}

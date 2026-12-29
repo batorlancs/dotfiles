@@ -1,0 +1,562 @@
+/// What barn does with one computer. Each action gives the exit status.
+namespace barn
+
+/// What an action may use while the animation runs beside it.
+pub bundle Work = { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks, Machine }
+/// And what the side at the terminal uses besides.
+pub bundle Front = { Work, std.sys.Env, std.sys.Signals, std.sys.Process, TermSys }
+
+/// barn's words: this Mac, the computers, and which of them it is about.
+pub struct Job { ctx: Ctx, hosts: Vec<Host>, at: u64 }
+
+pub fn Job.host(j: Job) -> view Host { j.hosts[j.at] }
+
+/// A wait that is shown as the computer's card.
+priv fn on_card<R: std.Portable>(j: Job, label: str, pose: Pose, body: (view Mutex<Wait>) -> Result<R, Die> from {}) -> R
+    needs { Front } fails { Die } {
+    loading(j.ctx, j.hosts, .Card(j.at), label, pose, [], body)?
+}
+
+priv fn die(text: str) -> Die { Die { text: "$text" } }
+
+priv fn now() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1000000000.0 }
+
+priv fn pause(seconds: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.nanos(seconds * 1_000_000_000)) }
+
+pub fn barn_status(ctx: Ctx, hosts: Vec<Host>) -> i64 needs { Front } fails { Die } {
+    let found: Vec<Found> = []
+    let names: Vec<str> = []
+    for h in hosts {
+        found.push(Found { colour: 90, word: "checking", note: "", pose: .Checking })
+        names.push(h.name.clone())
+    }
+    let result = loading(ctx, hosts, .Barn, "checking ${join(names, ", ")}", .Checking, move found) { wait =>
+        try check_all(ctx, hosts, wait)
+    }?
+    if ctx.cell.is_some() { return 0 }
+    let width: u64 = 0
+    for n in names { width = std.num.max(width, wide(n)) }
+    for i in 0..result.len() {
+        let f = result[i].clone()
+        say("${pad_end(names[i], width)}   ${ctx.paint(f.colour, pad_end(f.word, 7))}   ${f.note}".trim_end())
+    }
+    0
+}
+
+/// Every computer at once. Each one is shown as soon as it is known.
+priv fn check_all(ctx: Ctx, hosts: Vec<Host>, wait: view Mutex<Wait>) -> Vec<Found> needs { Work } fails { Die } {
+    let asked = std.sync.WaitFlag.new()
+    let peers: Mutex<Vec<Peer>> = Mutex.new([])
+    let wrong: Mutex<Option<str>> = Mutex.new(.None)
+    scope {
+        let tail = fork {
+            let all = tailscale(ctx)
+            peers.with { mut p => p = all.clone() }
+            asked.notify_all()
+        }
+        std.tasks.par_for(indexes(hosts.len())) { i =>
+            let r = try {
+                let state = probe(ctx, hosts[i])?
+                let others: Vec<Peer> = []
+                if !(state is .Awake(_)) {
+                    while !asked.wait_timeout(1_000_000_000) {}
+                    others = peers.with { mut p => p.clone() }
+                }
+                // One at a time: they all write the same state file.
+                wait.with { mut w => w.found[i] = summary(ctx, hosts[i], state, others)? }
+            }
+            if r is .Err(e) { wrong.with { mut w => w = .Some(e.text.clone()) } }
+        }
+        std.tasks.Task.join_ok(move tail)
+    }
+    std.sync.WaitFlag.close(move asked)
+    let _ = Mutex.into_inner(move peers)
+    if Mutex.into_inner(move wrong) is .Some(text) { fail die(text) }
+    wait.with { mut w => w.found.clone() }
+}
+
+priv fn indexes(n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..n { out.push(i) }
+    out
+}
+
+pub fn act_status(j: Job, args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    if args.len() > 0 { fail die("status takes no options") }
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let state = on_card(j, "checking ${h.name}", .Checking) { wait => try look_at(j, wait) }?
+    let .Awake(s) = state else { return 1 }
+    if ctx.cell.is_some() { say("") }
+    say("  up       ${ago(s.uptime)}")
+    say("  CPU      load ${fixed(s.load, 1)} on ${s.cpus} threads")
+    say("  memory   ${gigabytes(s.mem_used)} of ${gigabytes(s.mem_total)}")
+    say("  disk     ${gigabytes(s.disk_free)} free of ${gigabytes(s.disk_total)}")
+    if s.gpu is .Some(g) {
+        say("  GPU      ${g.percent}%, ${fixed(g.used / 1024.0, 1)} of ${fixed(g.total / 1024.0, 0)} GB   ${g.name}")
+    }
+    let boxes = "not running"
+    if s.containers is .Some(names) { boxes = if names.is_empty() { "no containers" } else { join(names, ", ") } }
+    say("  docker   $boxes")
+    say("  running  ${if s.jobs.is_empty() { "nothing" } else { s.jobs[0].clone() }}")
+    for i in 1..std.num.max(1, s.jobs.len()) { say("           ${s.jobs[i]}") }
+    if s.when_done { say("  sleep    when done (barn ${h.name} sleep --cancel takes it back)") }
+    0
+}
+
+priv fn look_at(j: Job, wait: view Mutex<Wait>) -> State needs { Work } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let state = probe(ctx, h)?
+    let up = state is .Awake(_)
+    let f = summary(ctx, h, state, if up { [] } else { tailscale(ctx) })?
+    let word = ctx.paint(f.colour, f.word)
+    let lines: Vec<str> = []
+    if ctx.cell.is_some() {
+        lines.push("${ctx.paint(1, h.name)}   $word")
+        if !h.about.is_empty() { lines.push(h.about.clone()) }
+        if !up && !f.note.is_empty() { lines.push(f.note.clone()) }
+    } else {
+        lines.push("${h.name}   $word   ${h.about}".trim_end())
+        if !up { lines.push(f.note.clone()) }
+    }
+    done(wait, f.pose, lines)
+    state
+}
+
+priv fn same_net(a: str, b: str) -> bool {
+    let x = a.split(".")
+    let y = b.split(".")
+    x.len() == 4 && y.len() == 4 && x[0] == y[0] && x[1] == y[1] && x[2] == y[2]
+}
+
+/// This Mac's address on the network the computer is woken on.
+pub fn home_address(h: Host) -> Option<str> needs { Machine } {
+    if h.wake is .Some(w) {
+        for ip in Machine.addresses() { if same_net(ip, w.lan) { return .Some(ip.clone()) } }
+    }
+    .None
+}
+
+/// Waits until a connection lasts. One opened in the first seconds after a wake freezes without
+/// an error, because Windows restarts WSL's network.
+priv fn settle(at: str) needs { Machine } {
+    for _ in 0..4 {
+        if Machine.run(ssh(["-o", "ServerAliveInterval=1"], [at.clone(), "sleep 5"]), "", 0) is .Some(r) && r.code == 0 { return }
+    }
+}
+
+/// Six times ff, then the hardware address 16 times.
+pub fn magic_packet(mac: str) -> Option<Vec<u8>> {
+    let bytes = std.text.from_hex(mac.replace(":", "").replace("-", "")) ?? []
+    if bytes.len() != 6 { return .None }
+    let out: Vec<u8> = Vec.filled(6, 255)
+    for _ in 0..16 { for b in bytes { out.push(b) } }
+    .Some(out)
+}
+
+/// Wakes it and waits until ssh answers.
+pub fn wake(j: Job, wait: view Mutex<Wait>) needs { Work } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let name = h.name.clone()
+    let .Some(w) = h.wake.clone() else { fail die("waking $name is not set up in ${ctx.config}") }
+    let .Some(mine) = home_address(h) else {
+        fail die("this Mac is not on $name's network, and $name can only be woken from there")
+    }
+    let .Some(packet) = magic_packet(w.mac) else { fail die("mac for $name in ${ctx.config} is not a hardware address") }
+    let at = h.need_ssh(ctx)?
+    let everyone = "${w.lan[..w.lan.rfind(".") ?? 0]}.255"
+    let off = recall(ctx, name) is .Off(_)
+    if !ctx.out_tty { std.sys.Stdio.eprintln("waking $name...") }
+    step(wait, h, "waking $name", if off { .Off } else { .Asleep })
+    for _ in 0..8 {
+        if !Machine.send(mine, everyone, packet) { fail die("the wake packet for $name could not be sent") }
+        // macOS refuses its own address for a while once it found nobody there; the broadcast is
+        // the one that counts.
+        let _ = Machine.send(mine, w.lan, packet)
+        pause(2)
+        if ssh_up(at) {
+            step(wait, h, "$name is waking up", .Stirring)
+            settle(at)
+            remember(ctx, name, .Nothing)?
+            return
+        }
+    }
+    if port_open(ctx, h) { fail die("$name is on, but ssh does not answer: barn $name doctor") }
+    if backup_up(ctx, h)? { fail die("$name is on, but WSL does not answer: barn $name doctor") }
+    if off {
+        fail die("$name did not wake: it was turned off from here, and wake only works from sleep. Its power button turns it on")
+    }
+    fail die("$name did not wake. It may be shut down: wake only works from sleep")
+}
+
+pub fn act_wake(j: Job, args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let at = h.need_ssh(ctx)?
+    if args.len() > 0 { fail die("wake takes no options") }
+    on_card(j, "checking ${h.name}", .Checking) { wait =>
+        try {
+            if ssh_up(at) {
+                remember(ctx, h.name, .Nothing)?
+                done(wait, .Awake, ["${h.name} is already awake"])
+            } else {
+                wake(j, wait)?
+                done(wait, .Awake, ["${h.name} is awake"])
+            }
+        }
+    }?
+    0
+}
+
+/// Asks, and wakes it on a yes. False when the answer was no.
+priv fn wake_if_wanted(j: Job) -> bool needs { Front } fails { Die } {
+    let h = j.host()
+    if !(ask(j.ctx, "${h.name} does not answer. Wake it?", true) ?? false) { return false }
+    on_card(j, "waking ${h.name}", .Asleep) { wait =>
+        try {
+            wake(j, wait)?
+            done(wait, .Awake, ["${h.name} is awake"])
+        }
+    }?
+    true
+}
+
+pub fn act_connect(j: Job) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let at = h.need_ssh(ctx)?
+    let up = on_card(j, "checking ${h.name}", .Checking) { _ => .Ok(port_open(ctx, h)) }?
+    if !up {
+        if h.wake.is_none() { fail die("${h.name} does not answer") }
+        if !wake_if_wanted(j)? { return 1 }
+    }
+    let start = std.sys.Clock.now()
+    let code = Machine.call(["ssh", at])
+    if code == 255 && std.sys.Clock.now() - start < 15_000_000_000 {
+        std.sys.Stdio.eprintln("barn: could not connect. barn ${h.name} doctor checks why")
+    }
+    code
+}
+
+priv fn knows_power(h: Host, ctx: Ctx, what: str) fails { Die } {
+    if h.os != "wsl" && h.os != "linux" {
+        fail die("$what needs os = \"wsl\" or \"linux\" for ${h.name} in ${ctx.config}")
+    }
+}
+
+priv fn go_to_sleep(j: Job, at: str, wait: view Mutex<Wait>) needs { Work } fails { Die } {
+    let h = j.host()
+    step(wait, h, "putting ${h.name} to sleep", .Awake)
+    if agent(h, at, "sleep")?.is_none() { fail die("could not put ${h.name} to sleep") }
+    remember(j.ctx, h.name, .Asleep(now()))?
+    done(wait, .Asleep, ["${h.name} is going to sleep"])
+}
+
+/// Everything about sleep that needs no answer from a person. What it gives back is why the
+/// computer is busy, when it is and nothing was done.
+priv fn try_sleep(j: Job, at: str, how: str, every: bool, wait: view Mutex<Wait>) -> Vec<str> needs { Work } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let name = h.name.clone()
+    if !port_open(ctx, h) {
+        if !every { fail die("$name does not answer, so it is already asleep or off") }
+        done(wait, if recall(ctx, name) is .Off(_) { .Off } else { .Asleep }, ["$name is already asleep or off"])
+        return []
+    }
+    if how == "--cancel" {
+        step(wait, h, "keeping $name awake", .Awake)
+        let r = Machine.run(ssh([], [at.clone(), "systemctl --user stop barn-sleep"]), "", 0)
+        let code = if r is .Some(ran) { ran.code } else { 255 }
+        if code == 255 { fail die("ssh to $name failed") }
+        remember(ctx, name, .Nothing)?
+        done(wait, .Awake, [if code == 0 { "$name stays awake" } else { "$name was not waiting to sleep" }])
+        return []
+    }
+    if how == "--when-done" {
+        step(wait, h, "telling $name to sleep when done", .Awake)
+        if agent(h, at, "ready")?.is_none() { fail die("ssh to $name does not answer: barn $name doctor") }
+        let put_there = "mkdir -p ~/.cache/barn && cat > ~/.cache/barn/agent.py && { systemctl --user stop barn-sleep 2>/dev/null; systemd-run --user --quiet --collect --unit=barn-sleep python3 ~/.cache/barn/agent.py watch; }"
+        let .Some(r) = Machine.run(ssh([], [at.clone(), put_there]), AGENT, 0) else { fail die("ssh to $name failed") }
+        if r.code != 0 { fail die("$name: ${r.err.trim()}") }
+        remember(ctx, name, .WhenDone)?
+        done(wait, .Awake, ["$name will sleep after 5 minutes with nothing to do.", "This Mac can be closed."])
+        return []
+    }
+    if how != "--force" {
+        let .Some(text) = agent(h, at, "status")? else { fail die("ssh to $name does not answer: barn $name doctor") }
+        let busy = Status.parse(name, text)?.busy.clone()
+        if busy.len() > 0 { return busy }
+    }
+    go_to_sleep(j, at, wait)?
+    []
+}
+
+priv fn say_busy(name: str, busy: Vec<str>) needs { std.sys.Stdio } {
+    say("$name is busy:")
+    for why in busy { say("  $why") }
+}
+
+/// With `every`, one that is asleep already is passed over, not an error.
+pub fn act_sleep(j: Job, args: Vec<str>, every: bool) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let at = h.need_ssh(ctx)?
+    knows_power(h, ctx, "sleep")?
+    let how = if args.len() > 0 { args[0].clone() } else { "" }
+    if args.len() > 1 || (args.len() == 1 && !is_in(["--force", "--when-done", "--cancel"], how)) {
+        fail die("sleep takes one of --force, --when-done and --cancel")
+    }
+    let busy = on_card(j, "checking ${h.name}", .Checking) { wait => try try_sleep(j, at, how, every, wait) }?
+    if busy.is_empty() { return 0 }
+    say_busy(h.name, busy)
+    let .Some(yes) = ask(ctx, "Put it to sleep anyway?", false) else {
+        fail die("not put to sleep; --force does it anyway, --when-done waits")
+    }
+    if !yes { return 1 }
+    on_card(j, "putting ${h.name} to sleep", .Awake) { wait => try go_to_sleep(j, at, wait) }?
+    0
+}
+
+/// Turns it off or restarts it. Only a person at a terminal who answers y gets that far, and
+/// there is no option that answers for them: off is the one state wake cannot undo, so nothing
+/// that runs by itself may get there.
+pub fn act_power(j: Job, args: Vec<str>, off: bool) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let at = h.need_ssh(ctx)?
+    let name = h.name.clone()
+    let what = if off { "off" } else { "restart" }
+    knows_power(h, ctx, what)?
+    if args.len() > 0 { fail die("$what takes no options") }
+    if !(ctx.in_tty && ctx.out_tty) {
+        let instead = if off { ". barn $name sleep keeps it wakeable" } else { "" }
+        fail die("$what is only done by a person at a terminal, who answers y$instead")
+    }
+    let text = on_card(j, "checking $name", .Checking) { _ =>
+        try {
+            let text: Option<str> = if port_open(ctx, h) { agent(h, at, "status")? } else { .None }
+            if text.is_none() && !backup_up(ctx, h)? { fail die("$name does not answer, so it is already asleep or off") }
+            text
+        }
+    }?
+    if text is .Some(t) {
+        let busy = Status.parse(name, t)?.busy.clone()
+        if busy.len() > 0 { say_busy(name, busy) }
+    } else {
+        say("WSL on $name does not answer, so this goes through Windows' own ssh.")
+    }
+    if off { say("Off is not sleep: wake does not reach $name then, only its power button turns it on.") }
+    if !(ask(ctx, if off { "Turn $name off?" } else { "Restart $name?" }, false) ?? false) {
+        say("nothing done")
+        return 1
+    }
+    let wsl = text.is_some()
+    on_card(j, "${if off { "turning off" } else { "restarting" }} $name", .Awake) { wait => try switch_power(j, at, off, wsl, wait) }?
+    0
+}
+
+priv fn switch_power(j: Job, at: str, off: bool, inside: bool, wait: view Mutex<Wait>) needs { Work } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let name = h.name.clone()
+    if inside {
+        if agent(h, at, if off { "off" } else { "restart" })?.is_none() { fail die("ssh to $name failed") }
+    } else {
+        let .Some(way) = h.backup(ctx)? else { fail die("ssh to Windows on $name failed") }
+        let r = Machine.run(["ssh", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-p", "${way.port}", way.at.clone(),
+            "shutdown.exe /${if off { "s" } else { "r" }} /t 0"], "", 0)
+        if !(r is .Some(ran) && ran.code == 0) { fail die("ssh to Windows on $name failed") }
+    }
+    let gone = false
+    for _ in 0..40 {
+        pause(2)
+        // Twice, so that one lost connection is not taken for off.
+        if !port_open(ctx, h) && !backup_up(ctx, h)? && !port_open(ctx, h) && !backup_up(ctx, h)? {
+            gone = true
+            break
+        }
+    }
+    if !gone { fail die("$name still answers: a program on its screen may be holding it up") }
+    if off {
+        remember(ctx, name, .Off(now()))?
+        done(wait, .Off, ["$name is off"])
+        return
+    }
+    step(wait, h, "waiting for $name to come back", .Off)
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 300_000_000_000 {
+        if ssh_up(at) {
+            step(wait, h, "$name is waking up", .Stirring)
+            settle(at)
+            remember(ctx, name, .Nothing)?
+            done(wait, .Awake, ["$name is back"])
+            return
+        }
+        pause(3)
+    }
+    let why = if h.os == "linux" { ": it may be waiting for its disk password at its keyboard" } else { ": barn $name doctor" }
+    fail die("$name did not come back in 5 minutes$why")
+}
+
+/// Wakes it when it does not answer. What it shows is gone afterwards.
+priv fn ensure_up(j: Job) needs { Front } fails { Die } {
+    let h = j.host()
+    on_card(j, "checking ${h.name}", .Checking) { wait =>
+        try {
+            if !port_open(j.ctx, h) { wake(j, wait)? }
+        }
+    }?
+}
+
+priv fn after_dashes(args: Vec<str>) -> Vec<str> {
+    let from: u64 = if args.len() > 0 && args[0] == "--" { 1 } else { 0 }
+    args.slice(from, args.len())
+}
+
+pub fn act_run(j: Job, args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let at = h.need_ssh(ctx)?
+    let words = after_dashes(args)
+    if words.is_empty() { fail die("run what?") }
+    ensure_up(j)?
+    // One argument is a shell command line, several are one command's words.
+    let command = words[0].clone()
+    if words.len() > 1 {
+        let quoted: Vec<str> = []
+        for w in words { quoted.push(quote(w)) }
+        command = join(quoted, " ")
+    }
+    if h.path is .Some(path) { command = "export PATH=$path:$$PATH; $command" }
+    let argv: Vec<str> = ["ssh", "-q"]
+    if ctx.in_tty && ctx.out_tty { argv.push("-t") } else { argv.append_move(["-o", "BatchMode=yes"]) }
+    argv.append_move(["-o", "ConnectTimeout=10", at, command])
+    Machine.call(argv)
+}
+
+priv fn port_of(text: str) -> Option<u64> {
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return .None } }
+    let n = std.num.parse_u64(text) ?? 0
+    if n > 0 && n < 65536 { .Some(n) } else { .None }
+}
+
+pub fn act_forward(j: Job, args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let at = h.need_ssh(j.ctx)?
+    if args.is_empty() { fail die("forward which port?") }
+    let after: Vec<str> = ["-N", "-o", "ExitOnForwardFailure=yes"]
+    for arg in args {
+        let cut = arg.find(":") ?? arg.len()
+        let here = arg[..cut]
+        let there = if cut + 1 < arg.len() { arg[cut + 1..].clone() } else { here.clone() }
+        if port_of(here).is_none() || port_of(there).is_none() { fail die("not a port: $arg") }
+        after.append_move(["-L", "127.0.0.1:$here:localhost:$there"])
+        say("http://localhost:$here  is port $there on ${h.name}")
+    }
+    ensure_up(j)?
+    say("ctrl-c stops it")
+    after.push(at)
+    // ctrl-c reaches ssh too, which ends by it; barn only has to outlive that.
+    let signals = try std.sys.Signals.open([.Int])
+    let code = Machine.call(ssh([], after))
+    let stopped = false
+    match move signals {
+        .Ok(s) => {
+            stopped = (std.sys.Signals.try_recv(s) ?? .None).is_some()
+            let _ = try std.sys.Signals.close(move s)
+        }
+        .Err(_) => {}
+    }
+    if stopped { say("") }
+    if stopped { 0 } else { code }
+}
+
+/// The address its Sunshine answers on. At home that is the one on the home network, because
+/// Tailscale may take a detour through a relay.
+priv fn sunshine(h: Host) -> Option<str> needs { Machine } {
+    if h.wake is .Some(w) && home_address(h).is_some() && Machine.answers(w.lan, 47989) { return .Some(w.lan.clone()) }
+    if Machine.answers(h.address, 47989) { return .Some(h.address.clone()) }
+    .None
+}
+
+/// Prints a PIN and waits until it is typed on the computer's Sunshine page, which only opens
+/// there, so it is brought here through ssh meanwhile.
+priv fn pair(j: Job, moonlight: str, ip: str) -> i64 needs { Front } {
+    let h = j.host()
+    let page = "https://localhost:47990/pin"
+    let tunnel: Option<u64> = .None
+    if h.ssh is .Some(at) && !Machine.answers("127.0.0.1", 47990) {
+        tunnel = Machine.start(ssh([], ["-N", "-o", "ExitOnForwardFailure=yes", "-L", "127.0.0.1:47990:localhost:47990", at.clone()]), false)
+        for _ in 0..20 {
+            if Machine.answers("127.0.0.1", 47990) { break }
+            std.sys.Clock.sleep(std.time.millis(500))
+        }
+    }
+    let b = std.sys.Random.bytes(4) ?? [0, 0, 0, 0]
+    let pin = digits((b[0].to_u64() | (b[1].to_u64() << 8) | (b[2].to_u64() << 16) | (b[3].to_u64() << 24)) % 10000, 4)
+    say("PIN for ${h.name}: $pin")
+    if Machine.answers("127.0.0.1", 47990) {
+        say("Type it on $page and leave this running until it is accepted.")
+        if j.ctx.out_tty { let _ = Machine.call(["open", page]) }
+    } else {
+        say("Type it on $page on ${h.name} itself.")
+    }
+    let r = Machine.run([moonlight.clone(), "pair", ip.clone(), "--pin", pin.clone()], "", 0)
+    if tunnel is .Some(pid) { Machine.stop(pid) }
+    if r is .Some(ran) { ran.code } else { 1 }
+}
+
+pub fn act_screen(j: Job, args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let name = h.name.clone()
+    if args.len() > 1 || (args.len() == 1 && args[0] != "--pair") { fail die("screen takes only --pair") }
+    let .Some(link) = std.sys.which("moonlight", .AllowScripts) else {
+        fail die("Moonlight is not installed: brew install --cask moonlight")
+    }
+    // Homebrew's link: started through it, Moonlight does not find its own files.
+    let moonlight = std.path.resolve(link) ?? link.clone()
+    let (ip, up) = on_card(j, "checking $name", .Checking) { _ =>
+        let ip = sunshine(h)
+        let up = ip.is_some() || h.ssh.is_none() || h.wake.is_none() || port_open(ctx, h)
+        .Ok((ip, up))
+    }?
+    if !up {
+        if !(ask(ctx, "$name does not answer. Wake it?", true) ?? false) { return 1 }
+        ip = on_card(j, "waking $name", .Asleep) { wait =>
+            try {
+                wake(j, wait)?
+                step(wait, h, "looking for Sunshine on $name", .Awake)
+                let found: Option<str> = .None
+                for _ in 0..5 {
+                    found = sunshine(h)
+                    if found.is_some() { break }
+                    pause(2)
+                }
+                found
+            }
+        }?
+    }
+    let .Some(there) = ip else {
+        fail die("Sunshine does not answer on $name: it is not installed or running, or $name is off")
+    }
+    if args.len() > 0 { return pair(j, moonlight, there) }
+    // Without the capture Moonlight keeps cmd, which is Super there, to itself.
+    let _ = Machine.start([moonlight, "stream", there, "Desktop", "--display-mode", "windowed", "--absolute-mouse",
+        "--no-game-optimization", "--capture-system-keys", "always"], true)
+    0
+}
+
+pub fn act_windows(j: Job, args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let .Some(way) = h.backup(ctx)? else { fail die("${h.name} has no windows address in ${ctx.config}") }
+    let up = loading(ctx, j.hosts, .Spinner, "checking Windows' ssh on ${h.name}", .Checking, []) { _ => try backup_up(ctx, h) }?
+    if !up { fail die("Windows on ${h.name} does not answer: it is asleep or off (barn ${h.name} wake)") }
+    let words = after_dashes(args)
+    if words.is_empty() { return Machine.call(["ssh", "-p", "${way.port}", way.at.clone()]) }
+    // No terminal for one command: Windows would redraw the screen around its output.
+    Machine.call(["ssh", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-p", "${way.port}", way.at.clone(), join(words, " ")])
+}

@@ -1,0 +1,103 @@
+/// barn - my computers: which are on, connect to one, wake it, put it to sleep.
+///
+/// The computers are in ~/.config/barn/hosts.toml. Adding an action: write an act_<name> function,
+/// then add it to ACTIONS, `act` and ACTION_HELP, and to EVERY when `barn all <action>` makes sense
+/// for it.
+namespace barn
+
+priv fn is_help(args: Vec<str>, at: u64) -> bool {
+    args.len() == at + 1 && (args[at] == "-h" || args[at] == "--help")
+}
+
+priv fn act(j: Job, action: str, args: Vec<str>, every: bool) -> i64 needs { Front } fails { Die } {
+    match action {
+        "status" => act_status(j, args)?,
+        "wake" => act_wake(j, args)?,
+        "sleep" => act_sleep(j, args, every)?,
+        "off" => act_power(j, args, true)?,
+        "restart" => act_power(j, args, false)?,
+        "run" => act_run(j, args)?,
+        "forward" => act_forward(j, args)?,
+        "screen" => act_screen(j, args)?,
+        "doctor" => act_doctor(j, args)?,
+        _ => act_windows(j, args)?,
+    }
+}
+
+/// One action on every computer, one after the other. One that fails does not stop the rest.
+priv fn act_every(ctx: Ctx, move hosts: Vec<Host>, action: str, args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    if !is_in(EVERY, action) {
+        fail Die { text: "$action is for one computer at a time; all takes ${join(EVERY.to_vec(), ", ")}" }
+    }
+    if action == "status" {
+        if args.len() > 0 { fail Die { text: "status takes no options" } }
+        return barn_status(ctx, hosts)?
+    }
+    let failed = false
+    let first = true
+    let j = Job { ctx: ctx.clone(), hosts: move hosts, at: 0 }
+    for i in 0..j.hosts.len() {
+        if j.hosts[i].ssh.is_none() { continue }
+        // A line between two computers' pictures, and between two doctors.
+        if !first && (action == "doctor" || ctx.cell.is_some()) { say("") }
+        first = false
+        if action == "doctor" { say(j.hosts[i].name) }
+        j.at = i
+        match try act(j, action, args, true) {
+            .Ok(code) => { if code != 0 { failed = true } }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("barn: ${e.text}")
+                failed = true
+            }
+        }
+    }
+    if failed { 1 } else { 0 }
+}
+
+/// What the words after `barn` ask for.
+pub fn command(ctx: Ctx, args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    let helping = args.len() > 0 && is_in(["-h", "--help", "help"], args[0])
+    let read = try read_hosts(ctx)
+    let hosts: Vec<Host> = []
+    match move read {
+        .Ok(h) => hosts = move h,
+        .Err(e) => { if !helping { fail e } }
+    }
+    if helping || is_help(args, 1) || is_help(args, 2) {
+        show_help(ctx, hosts)
+        return 0
+    }
+    if args.is_empty() || (args.len() == 1 && args[0] == "status") { return barn_status(ctx, hosts)? }
+    let rest = if args.len() > 2 { args.slice(2, args.len()) } else { [] }
+    if args[0] == "all" { return act_every(ctx, move hosts, if args.len() > 1 { args[1].clone() } else { "status" }, rest)? }
+    let names: Vec<str> = []
+    for h in hosts { names.push(h.name.clone()) }
+    if is_in(ACTIONS, args[0]) {
+        let ways: Vec<str> = []
+        for n in names { ways.push("barn $n ${args[0]}") }
+        if is_in(EVERY, args[0]) { ways.push("barn all ${args[0]}") }
+        fail Die { text: "${args[0]} on which computer? ${join(ways, ", ")}" }
+    }
+    let at = std.u64.MAX
+    for i in 0..names.len() { if names[i] == args[0] { at = i } }
+    if at == std.u64.MAX { fail Die { text: "no computer named ${args[0]} (there is ${join(names, ", ")}); barn --help" } }
+    let j = Job { ctx: ctx.clone(), hosts: move hosts, at }
+    if args.len() == 1 { return act_connect(j)? }
+    if !is_in(ACTIONS, args[1]) {
+        fail Die { text: "no action ${args[1]} (there is ${join(ACTIONS.to_vec(), ", ")}); barn --help" }
+    }
+    act(j, args[1], rest, false)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, TermSys, std.tasks.PoolTasks, Machine.Live } {
+        match try command(Ctx.open(), std.os.args()) {
+            // A program that ended by signal n is -n, which a shell sees as 256 - n.
+            .Ok(code) => (code & 255).to_u8(),
+            .Err(e) => {
+                std.sys.Stdio.eprintln("barn: ${e.text}")
+                1
+            }
+        }
+    }
+}

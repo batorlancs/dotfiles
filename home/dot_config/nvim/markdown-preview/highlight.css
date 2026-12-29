@@ -1,0 +1,80 @@
+/*
+ * markdown-preview.nvim code highlighting (g:mkdp_highlight_css, highlight.js
+ * classes), as recap highlights code (~/code/recap, app/src/styles.css): purple
+ * keywords, green strings, orange numbers, blue names, teal types. The colours
+ * are recap's variables, which markdown.css sets for dark and for light mode.
+ */
+
+.hljs {
+  display: block;
+  overflow-x: auto;
+  color: var(--ink);
+  background: transparent;
+}
+
+.hljs-keyword,
+.hljs-literal,
+.hljs-built_in,
+.hljs-selector-tag,
+.hljs-meta,
+.hljs-doctag {
+  color: var(--hl-key);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-attr {
+  color: var(--hl-str);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-variable,
+.hljs-template-variable {
+  color: var(--hl-num);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-com);
+  font-style: italic;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-name {
+  color: var(--hl-fn);
+}
+
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-title.class_,
+.hljs-tag {
+  color: var(--hl-type);
+}
+
+/* a diff block: whole rows in recap's added and removed colours */
+.hljs-addition,
+.hljs-deletion {
+  display: inline-block;
+  width: 100%;
+}
+
+.hljs-addition {
+  color: var(--add);
+  background: var(--add-bg);
+}
+
+.hljs-deletion {
+  color: var(--del);
+  background: var(--del-bg);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 600;
+}

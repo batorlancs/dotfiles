@@ -1,0 +1,67 @@
+# Spaceman configuration.
+# One app per workspace, full page: 1 browser (the place for a split),
+# 2 terminal, 4 and up whatever is opened there. 3 is Teams and mail, each full
+# page in Fullscreen Layout, which spaceman-fullscreen turns on (there is no
+# setting for it).
+version = 1
+
+[settings]
+mouse_follows_focus = "window"
+menu_bar_icon = "off"
+hud = false
+
+[settings.gaps]
+inner = 5
+top = 5
+bottom = 5
+left = 5
+right = 5
+
+# alt+tab goes through the windows of the workspace, tiles then floats, like
+# cmd+tab but only here. The previous workspace, alt+tab by default, is on alt+`.
+[shortcuts.bindings]
+"alt+tab" = "focus next"
+"alt+shift+tab" = "focus prev"
+"alt+`" = "back-and-forth"
+
+# Ardia, the default browser. Helium is still installed and shares the workspace.
+[[rules]]
+bundle_id = "com.ardia.browser"
+action = "route"
+workspace = 1
+
+[[rules]]
+bundle_id = "net.imput.helium"
+action = "route"
+workspace = 1
+
+[[rules]]
+bundle_id = "com.superlogical.rex"
+action = "route"
+workspace = 2
+
+# Every Teams window, so a meeting opens beside the chat and not on the terminal.
+[[rules]]
+bundle_id = "com.microsoft.teams2"
+action = "route"
+workspace = 3
+windows = "all"
+
+# Mail shares workspace 3 with Teams.
+[[rules]]
+bundle_id = "com.microsoft.Outlook"
+action = "route"
+workspace = 3
+
+[[rules]]
+bundle_id = "com.apple.mail"
+action = "route"
+workspace = 3
+
+[[rules]]
+bundle_id = "com.1password.1password"
+action = "float"
+
+[[rules]]
+bundle_id = "com.cisco.secureclient.gui"
+action = "float"

@@ -1,0 +1,34 @@
+#!/bin/sh
+# Reload themed apps after the palette changes.
+#
+# chezmoi runs a run_onchange_ script whenever its rendered content changes.
+# The hash below changes with .chezmoidata/colors.toml, so editing the palette
+# and running `chezmoi apply` reloads everything that can be reloaded live.
+# colors.toml sha256: {{ include ".chezmoidata/colors.toml" | sha256sum }}
+set -u
+
+log() { printf 'reload-theme: %s\n' "$*"; }
+
+if command -v bat >/dev/null 2>&1; then
+  bat cache --build >/dev/null 2>&1 && log 'bat theme cache rebuilt'
+fi
+
+# macbar reads ~/.config/macbar/colors.toml (a copy of the palette) at startup.
+if launchctl kickstart -k "gui/$(id -u)/com.gergelybator.macbar" 2>/dev/null; then
+  log 'macbar restarted'
+fi
+
+if pgrep -xq borders; then
+  borders active_color=0xff{{ trimPrefix "#" .colors.gray }} && log 'borders recoloured'
+fi
+
+# Rex keeps its own copy of an imported theme, so import it again. The app only
+# accepts this with Remote Control on (Settings > General).
+rex_app=$(rex client ls --json --autostart=false 2>/dev/null |
+  jq -r 'first(.clients[] | select(.info.kind == "app" and .connection_state == "connected") | .client_id) // empty')
+if [ -n "$rex_app" ]; then
+  rex -C "$rex_app" do client.theme.import "path=$HOME/.config/rex/themes/Kanagawa Dragon" >/dev/null 2>&1 &&
+    log 'rex theme imported' || log 'rex theme not imported: turn on Remote Control in Rex'
+fi
+
+log 'restart to pick up the rest: Neovim, yazi, lazygit, Claude Code'

@@ -1,0 +1,75 @@
+[user]
+	name = Gergely Bator
+	email = 99259850+batorlancs@users.noreply.github.com
+
+[core]
+    pager = delta
+
+[interactive]
+    diffFilter = delta --color-only
+
+[include]
+    path = ~/.config/themes.gitconfig 
+
+[delta]
+    navigate = true  # use n and N to move between diff sections
+    dark = true      # or light = true, or omit for auto-detection
+    line-numbers = true
+    ; features = woolly-mammoth
+    ; features = zebra-dark
+    ; features = rose-pine
+    ; features = snowy-owl
+    ; features = catppuccin
+    ; kanagawa-dragon (below) layers the dragon palette over the vendored
+    ; catppuccin-mocha theme from ~/.config/themes.gitconfig.
+    features = catppuccin-mocha kanagawa-dragon
+
+; Kanagawa Dragon: every color of the catppuccin-mocha feature replaced with
+; the dragon palette (rebelot/kanagawa.nvim, theme = 'dragon').
+[delta "kanagawa-dragon"]
+    blame-palette = "{{ .colors.bg1 }} {{ .colors.bg_dim }} {{ .colors.bg0 }} {{ .colors.bg2 }} {{ .colors.bg3 }}"
+    commit-decoration-style = "{{ .colors.muted }}" bold box ul
+    file-decoration-style = "{{ .colors.muted }}"
+    file-style = "{{ .colors.text }}"
+    hunk-header-decoration-style = "{{ .colors.muted }}" box ul
+    hunk-header-line-number-style = bold "{{ .colors.subtext }}"
+    line-numbers-left-style = "{{ .colors.muted }}"
+    line-numbers-minus-style = bold "{{ .colors.red }}"
+    line-numbers-plus-style = bold "{{ .colors.green }}"
+    line-numbers-right-style = "{{ .colors.muted }}"
+    line-numbers-zero-style = "{{ .colors.muted }}"
+    # kanagawa winterRed / winterGreen diff backgrounds
+    minus-emph-style = bold syntax "{{ .colors.diff_delete_emph }}"
+    minus-style = syntax "{{ .colors.diff_delete }}"
+    plus-emph-style = bold syntax "{{ .colors.diff_add_emph }}"
+    plus-style = syntax "{{ .colors.diff_add }}"
+    syntax-theme = Kanagawa Dragon
+
+[merge]
+    conflictStyle = zdiff3
+[filter "lfs"]
+	required = true
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	process = git-lfs filter-process
+[credential]
+	helper = osxkeychain
+
+[fetch]
+    prune = true
+
+[push]
+    autoSetupRemote = true
+
+# A new branch tracks its start point only when the names match. A feature
+# branch made from origin/main (as Rex's New worktree… does) then has
+# no upstream, and the first push gives it origin/<branch> (autoSetupRemote),
+# instead of tracking origin/main and refusing a plain git push.
+[branch]
+    autoSetupMerge = simple
+
+[rerere]
+    enabled = true
+
+[worktree]
+    guessRemote = true

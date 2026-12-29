@@ -1,0 +1,26 @@
+# pick, the launcher (~/code/pick). Read again whenever this file changes.
+
+[hotkeys]
+# The picker itself. Spotlight's own cmd+space is turned off in System
+# Settings, and Raycast must not hold the key either.
+toggle = "cmd+space"
+# A source's name opens that source directly: apps, clipboard, agents, tabs,
+# sessions, windows, ardia, settings, system, capture, emoji, gifs, themes,
+# pick.
+clipboard = "alt+v"
+agents = "alt+a"
+# The Rex sessions as a tree, a project with its worktrees under it. Tab on
+# one shows its tabs and panes.
+sessions = "alt+space"
+# The tabs of every Rex session, under their project and worktree.
+tabs = "alt+t"
+emoji = "alt+e"
+gifs = "alt+g"
+# The open tabs and the bookmarks of Ardia, the browser.
+ardia = "alt+b"
+# An item's id runs it without showing the picker:
+# "tohu:accents" = "alt+shift+e"
+
+# Keys that open or go to an application, by name, bundle identifier or path.
+[apps]
+# "alt+m" = "Mail"

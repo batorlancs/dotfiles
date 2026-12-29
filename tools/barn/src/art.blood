@@ -1,0 +1,311 @@
+/// Pictures as pixels: the canvas, a computer's frames, and which of them a pose is.
+namespace barn
+
+/// Rows of pixels. A pixel is red, green, blue and alpha from its lowest byte up; 0 is empty.
+@derive(Eq)
+pub struct Canvas { w: u64, h: u64, px: Vec<u32> }
+
+pub const CLEAR: u32 = 0
+
+/// ROWS lines of text is how high a picture is drawn. One up to TALL pixels high fits in them.
+pub const ROWS: u64 = 3
+pub const TALL: u64 = 24
+pub const WIDE: u64 = 32
+
+pub fn Canvas.new(w: u64, h: u64, colour: u32) -> Canvas { Canvas { w, h, px: Vec.filled(w * h, colour) } }
+
+pub fn Canvas.at(c: Canvas, x: u64, y: u64) -> u32 { c.px[y * c.w + x] }
+
+pub fn Canvas.set(mut c: Canvas, x: u64, y: u64, colour: u32) { c.px[y * c.w + x] = colour }
+
+/// `a / b` rounded down, also below zero.
+pub fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+/// The pixel of a colour written as 0xrrggbb.
+pub fn ink(rgb: u32) -> u32 { shade_of(rgb, 255) }
+
+pub fn shade_of(rgb: u32, alpha: u32) -> u32 {
+    ((rgb >> 16) & 255) | (rgb & 0xff00) | ((rgb & 255) << 16) | (alpha << 24)
+}
+
+/// `over` on top of `under`, mixed when it is half transparent.
+priv fn blend(over: u32, under: u32) -> u32 {
+    let a = over >> 24
+    if a == 255 || (under >> 24) == 0 { return over }
+    let out: u32 = 0xff00_0000
+    for i in 0..3 {
+        let bits = i.to_u32() * 8
+        let mixed = (((over >> bits) & 255) * a + ((under >> bits) & 255) * (255 - a)) / 255
+        out |= mixed << bits
+    }
+    out
+}
+
+/// Puts one pixel on the canvas, when it is on it.
+pub fn Canvas.dot(mut c: Canvas, x: i64, y: i64, colour: u32) {
+    if colour >> 24 == 0 || x < 0 || y < 0 || x >= c.w.to_i64() || y >= c.h.to_i64() { return }
+    let i = y.to_u64() * c.w + x.to_u64()
+    c.px[i] = blend(colour, c.px[i])
+}
+
+/// Puts the picture on the canvas with its corner at x, y.
+pub fn Canvas.paste(mut c: Canvas, p: Canvas, x: i64, y: i64) {
+    for row in 0..p.h {
+        for col in 0..p.w { c.dot(x + col.to_i64(), y + row.to_i64(), p.at(col, row)) }
+    }
+}
+
+/// A part of a picture, from x, y.
+pub fn Canvas.cut(c: Canvas, x: u64, y: u64, w: u64, h: u64) -> Canvas {
+    let out = Canvas.new(w, h, CLEAR)
+    for row in 0..h {
+        for col in 0..w { out.set(col, row, c.at(x + col, y + row)) }
+    }
+    out
+}
+
+/// A letter for the sign over a stall: 3 pixels wide, 5 high, row by row.
+priv fn glyph(c: u8) -> str {
+    match c {
+        'a' => "111101111101101",
+        'b' => "110101110101110",
+        'c' => "111100100100111",
+        'd' => "110101101101110",
+        'e' => "111100110100111",
+        'f' => "111100110100100",
+        'g' => "111100101101111",
+        'h' => "101101111101101",
+        'i' => "111010010010111",
+        'j' => "001001001101111",
+        'k' => "101101110101101",
+        'l' => "100100100100111",
+        'm' => "101111111101101",
+        'n' => "110101101101101",
+        'o' => "111101101101111",
+        'p' => "111101111100100",
+        'q' => "111101101111001",
+        'r' => "111101110101101",
+        's' => "111100111001111",
+        't' => "111010010010010",
+        'u' => "101101101101111",
+        'v' => "101101101101010",
+        'w' => "101101111111101",
+        'x' => "101101010101101",
+        'y' => "101101010010010",
+        'z' => "111001010100111",
+        '0' => "111101101101111",
+        '1' => "010110010010111",
+        '2' => "111001111100111",
+        '3' => "111001111001111",
+        '4' => "101101111001001",
+        '5' => "111100111001111",
+        '6' => "111100111101111",
+        '7' => "111001001001001",
+        '8' => "111101111101111",
+        '9' => "111101111001111",
+        '-' => "000000111000000",
+        '!' => "010010010000010",
+        _ => "000000000000000",
+    }
+}
+
+/// The text as pixels; a character without a glyph is a gap.
+pub fn letters(text: str, colour: u32) -> Canvas {
+    let n = wide(text)
+    let out = Canvas.new(if n == 0 { 0 } else { n * 4 - 1 }, 5, CLEAR)
+    let at: u64 = 0
+    for c in std.text.lower(text).chars() {
+        let dots = glyph(if c < 128 { c.to_u8() } else { 0 })
+        for i in 0..15 {
+            if dots.byte(i) == '1' && at + i % 3 < out.w { out.set(at + i % 3, i / 3, colour) }
+        }
+        at += 4
+    }
+    out
+}
+
+/// The pictures of one computer. The empty rows and columns around a picture are cut off, for a
+/// step the same as for the picture it changes, so it stays where it is.
+pub struct Frames {
+    awake: Canvas
+    idle: Vec<Canvas>
+    asleep: Canvas
+    /// `asleep`, breathed out.
+    breath: Canvas
+    waking: Vec<Canvas>
+}
+
+priv fn bad_art(why: str) -> Die { Die { text: "its picture in hosts.toml: $why" } }
+
+priv fn colour_of(text: str) -> u32 fails { Die } {
+    let hex = text.strip_prefix("#") ?? ""
+    let bytes = std.text.from_hex(hex) ?? []
+    if bytes.len() != 3 { fail bad_art("$text is not a colour like #3a2a1c") }
+    ink((bytes[0].to_u32() << 16) | (bytes[1].to_u32() << 8) | bytes[2].to_u32())
+}
+
+priv fn rows_of(grid: str) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for line in grid.lines() { out.push(std.bytes.of_str(line)) }
+    while out.len() > 0 && out[0].is_empty() { let _ = try out.remove(0) }
+    while out.len() > 0 && out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+    out
+}
+
+/// A grid of letters as a picture. `patches` are "column row letters" put over it.
+priv fn draw(grid: str, inks: Vec<u32>, patches: Vec<str>) -> Canvas fails { Die } {
+    let rows = rows_of(grid)
+    let top = rows.len()
+    let bottom: u64 = 0
+    let left = std.u64.MAX
+    let right: u64 = 0
+    for y in 0..rows.len() {
+        for x in 0..rows[y].len() {
+            if inks[rows[y][x].to_u64()] != CLEAR {
+                top = std.num.min(top, y)
+                bottom = y + 1
+                left = std.num.min(left, x)
+                right = std.num.max(right, x + 1)
+            }
+        }
+    }
+    if bottom == 0 { fail bad_art("a grid without a pixel") }
+    for patch in patches {
+        let part = patch.split(" ")
+        if part.len() != 3 { fail bad_art("$patch is not \"column row letters\"") }
+        let x = std.num.parse_u64(part[0]) ?? std.u64.MAX
+        let y = std.num.parse_u64(part[1]) ?? std.u64.MAX
+        if y >= rows.len() || x >= rows[y].len() { fail bad_art("$patch is outside it") }
+        for i in 0..part[2].len() {
+            if x + i < rows[y].len() { rows[y][x + i] = part[2].byte(i) }
+        }
+    }
+    let out = Canvas.new(right - left, bottom - top, CLEAR)
+    for y in top..bottom {
+        for x in left..right {
+            if x < rows[y].len() { out.set(x - left, y - top, inks[rows[y][x].to_u64()]) }
+        }
+    }
+    out
+}
+
+priv fn steps_of(art: toml.Value, name: str, grid: str, inks: Vec<u32>) -> Vec<Canvas> fails { Die } {
+    let out: Vec<Canvas> = []
+    for step in art.get_array(name) ?? [] {
+        match step {
+            .Str(whole) => out.push(draw(whole, inks, [])?),
+            .Array(items) => {
+                let patches: Vec<str> = []
+                for item in items {
+                    if item is .Str(p) { patches.push(p.clone()) }
+                }
+                out.push(draw(grid, inks, patches)?)
+            }
+            _ => fail bad_art("a step of $name is neither a grid nor a list"),
+        }
+    }
+    out
+}
+
+/// The frames of an `[<name>.art]` table.
+pub fn Frames.of(art: toml.Value) -> Frames fails { Die } {
+    let inks: Vec<u32> = Vec.filled(256, CLEAR)
+    if art.get_table("colors") is .Some(.Table(entries)) {
+        for e in entries {
+            if e.key.len() == 1 && e.value is .Str(c) { inks[e.key.byte(0).to_u64()] = colour_of(c)? }
+        }
+    }
+    let on = art.get_str("pixels") ?? ""
+    let off = art.get_str("asleep") ?? on.clone()
+    let asleep = draw(off, inks, [])?
+    let breath = asleep.clone()
+    if art.get_int("breath") is .Some(row) {
+        if row < 0 || row.to_u64() >= asleep.h { fail bad_art("breath is not a row of asleep") }
+        breath = Canvas.new(asleep.w, asleep.h - 1, CLEAR)
+        for y in 0..breath.h {
+            for x in 0..breath.w { breath.set(x, y, asleep.at(x, if y < row.to_u64() { y } else { y + 1 })) }
+        }
+    }
+    Frames {
+        awake: draw(on, inks, [])?,
+        idle: steps_of(art, "idle", on, inks)?,
+        waking: steps_of(art, "waking", off, inks)?,
+        asleep, breath,
+    }
+}
+
+/// What is known of a computer, and that is how it is drawn.
+@derive(Copy, Eq)
+pub enum Pose {
+    /// A grey shape, as it was last known.
+    Checking
+    /// On; it blinks now and then while something is waited for.
+    Awake
+    /// On, with a "!" beside it.
+    Trouble
+    /// It does not answer: breathing, with z's that rise.
+    Asleep
+    /// It was woken and answers: its eyes are open, it is not up yet.
+    Stirring
+    /// Turned off from here: asleep, without breath or z's.
+    Off
+}
+
+pub fn Pose.lit(p: Pose) -> bool { p is .Awake | .Trouble }
+
+/// A picture, and the sign beside its top.
+pub struct Look { art: Canvas, sign: Option<Canvas> }
+
+/// The pose at that tick since it began, or standing still without one. `slept` is whether it was
+/// last sent to sleep from here, `grey` the colour of the shape it is while it is checked.
+pub fn look(f: Frames, slept: bool, pose: Pose, tick: Option<u64>, grey: u32) -> Look {
+    let t = tick ?? 0
+    match pose {
+        .Checking => {
+            let art = if slept { f.asleep.clone() } else { f.awake.clone() }
+            for i in 0..art.px.len() { if art.px[i] != CLEAR { art.px[i] = ink(grey) } }
+            Look { art, sign: .None }
+        }
+        .Awake | .Trouble => {
+            let beat = t % 18
+            let moves = f.idle.len() > 0 && (beat == 12 || beat == 13)
+            Look {
+                art: if moves { f.idle[(t / 18) % f.idle.len()].clone() } else { f.awake.clone() },
+                sign: if pose == .Trouble { .Some(letters("!", ink(0xffcf40))) } else { .None },
+            }
+        }
+        // The eyes are heavy: they close again for a moment.
+        .Stirring => Look {
+            art: if f.waking.len() > 0 && t % 12 < 10 { f.waking[0].clone() } else { f.asleep.clone() },
+            sign: .None,
+        },
+        .Off => Look { art: f.asleep.clone(), sign: .None },
+        .Asleep => {
+            // Two z's rise: none, the small one, both, the big one. Still, it is both.
+            let step = if tick.is_none() { 2 } else { t / 5 % 4 }
+            let sign = Canvas.new(8, 9, CLEAR)
+            if step == 1 || step == 2 {
+                let z = letters("z", ink(0x7f89a6))
+                for row in 0..3 { sign.paste(z.cut(0, row * 2, 3, 1), 0, 6 + row.to_i64()) }
+            }
+            if step == 2 || step == 3 { sign.paste(letters("z", ink(0xaab4cf)), 4, 0) }
+            Look { art: if t / 8 % 2 == 1 { f.breath.clone() } else { f.asleep.clone() }, sign: .Some(sign) }
+        }
+    }
+}
+
+/// Puts a computer on the canvas with its feet on the row above `bottom`, in the middle of the
+/// room from `left`, and its sign on its right, all before the column `edge`.
+pub fn Canvas.stand(mut c: Canvas, seen: Look, left: i64, room: i64, bottom: i64, edge: i64) {
+    let w = seen.art.w.to_i64()
+    let h = seen.art.h.to_i64()
+    let x = left + floor_div(room - w, 2)
+    if seen.sign is .Some(sign) {
+        x = std.num.max(left, std.num.min(x, edge - w - 1 - sign.w.to_i64()))
+        c.paste(sign, x + w + 1, bottom - std.num.max(h, 9))
+    }
+    c.paste(seen.art, x, bottom - h)
+}

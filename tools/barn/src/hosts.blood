@@ -1,0 +1,144 @@
+/// The computers in hosts.toml, and what this Mac remembers about them.
+namespace barn
+
+pub struct Wake { mac: str, lan: str, device: str }
+
+pub struct Host {
+    name: str
+    about: str
+    ssh: Option<str>
+    /// Its address on the tailnet.
+    address: str
+    os: str
+    path: Option<str>
+    windows: Option<str>
+    wake: Option<Wake>
+    /// Only read where pictures are drawn.
+    frames: Option<Frames>
+}
+
+pub const ACTIONS: [str; 10] = ["status", "wake", "sleep", "off", "restart", "run", "forward", "screen", "doctor", "windows"]
+/// The actions `barn all <action>` takes. The rest need one computer: they open something on this
+/// Mac, or (off, restart) are asked about one at a time.
+pub const EVERY: [str; 4] = ["status", "wake", "sleep", "doctor"]
+
+pub fn is_in(words: [str], word: str) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
+priv fn host_of(ctx: Ctx, name: str, t: toml.Value, monitor: toml.Value) -> Host fails { Die } {
+    if name == "all" || name == "help" || is_in(ACTIONS, name) {
+        fail Die { text: "$name in ${ctx.config} cannot be a computer's name: barn uses that word itself" }
+    }
+    if !(t is .Table(_)) { fail Die { text: "$name in ${ctx.config} is not a table" } }
+    let ssh = t.get_str("ssh")
+    let after = ssh.clone() ?? ""
+    if (try after.rfind("@")) is .Ok(at) { after = after[at + 1..].clone() }
+    let given = t.get_str("address") ?? ""
+    let wake: Option<Wake> = .None
+    if t.get_table("wake") is .Some(w) {
+        let mac = w.get_str("mac") ?? ""
+        let lan = w.get_str("lan") ?? ""
+        if (try std.sys.Ipv4Addr.parse(lan)) is .Err(_) {
+            fail Die { text: "lan for $name in ${ctx.config} is not an address like 192.168.0.2" }
+        }
+        wake = .Some(Wake { mac, lan, device: w.get_str("device") ?? "" })
+    }
+    let frames: Option<Frames> = .None
+    if ctx.cell.is_some() { frames = .Some(Frames.of(t.get_table("art") ?? monitor.clone())?) }
+    Host {
+        name: name.clone(), about: t.get_str("about") ?? "", ssh,
+        address: if given.is_empty() { after } else { given },
+        os: t.get_str("os") ?? "", path: t.get_str("path"), windows: t.get_str("windows"), wake, frames,
+    }
+}
+
+pub fn read_hosts(ctx: Ctx) -> Vec<Host> needs { std.sys.Fs } fails { Die } {
+    let text = try { std.sys.Fs.read_text(ctx.config)? } catch {
+        std.sys.IoError { kind, .. } => fail Die { text: "${ctx.config}: ${kind.message()}" },
+        std.Malformed { .. } => fail Die { text: "${ctx.config}: it is not UTF-8 text" },
+    }
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, col, msg, .. } => fail Die { text: "${ctx.config}: $msg (at line $line, column $col)" },
+    }
+    let monitor: toml.Value = .Table([])
+    if ctx.cell.is_some() { monitor = toml.parse(MONITOR) ?? .Table([]) }
+    let out: Vec<Host> = []
+    if doc is .Table(entries) {
+        for e in entries { out.push(host_of(ctx, e.key, e.value, monitor)?) }
+    }
+    out
+}
+
+pub fn Host.need_ssh(h: Host, ctx: Ctx) -> str fails { Die } {
+    if h.ssh is .Some(at) { return at.clone() }
+    fail Die { text: "${h.name} has no ssh address in ${ctx.config}, so only its status is known" }
+}
+
+/// Windows' own ssh server. It is only the way in for when WSL does not answer: nothing else here
+/// goes through it.
+pub struct Backup { at: str, ip: str, port: u16 }
+
+pub fn Host.backup(h: Host, ctx: Ctx) -> Option<Backup> fails { Die } {
+    let text = h.windows.clone() ?? ""
+    if h.windows.is_none() { return .None }
+    let cut = text.rfind(":") ?? 0
+    let port = if cut == 0 { 0 } else { std.num.parse_u64(text[cut + 1..]) ?? 0 }
+    if port == 0 || port > 65535 { fail Die { text: "windows for ${h.name} in ${ctx.config} is not user@address:port" } }
+    let at = text[..cut]
+    let host = (try at.rfind("@")).ok()
+    let ip = if host is .Some(i) { at[i + 1..].clone() } else { at.clone() }
+    .Some(Backup { at: at.clone(), ip, port: port.to_u16() })
+}
+
+/// What this Mac remembers of a computer: only when it was sent to sleep or turned off from here.
+pub enum Memory { Nothing, Asleep { at: f64 }, Off { at: f64 }, WhenDone }
+
+priv fn read_state(ctx: Ctx) -> std.json.Value needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(ctx.state) ?? "{}"
+    let v = std.json.Value.parse(text) ?? .Null
+    if v.is_object() { v } else { std.json.ObjectBuilder { keys: std.buf.new(), values: std.buf.new() }.finish() }
+}
+
+pub fn recall(ctx: Ctx, name: str) -> Memory needs { std.sys.Fs } {
+    let all = read_state(ctx)
+    let .Some(mine) = all.get_view(name) else { return .Nothing }
+    if mine.get_view("asleep") is .Some(at) { return .Asleep(at.as_f64() ?? 0.0) }
+    if mine.get_view("off") is .Some(at) { return .Off(at.as_f64() ?? 0.0) }
+    if mine.get_view("when_done").is_some() { return .WhenDone }
+    .Nothing
+}
+
+pub fn remember(ctx: Ctx, name: str, what: Memory) needs { std.sys.Fs } fails { Die } {
+    let same = match recall(ctx, name) {
+        .Nothing => what is .Nothing,
+        .WhenDone => what is .WhenDone,
+        _ => false,
+    }
+    if same { return }
+    let mine = match what {
+        .Nothing => "{}",
+        .Asleep(at) => "{\"asleep\": ${fixed(at, 6)}}",
+        .Off(at) => "{\"off\": ${fixed(at, 6)}}",
+        .WhenDone => "{\"when_done\": true}",
+    }
+    let parts: Vec<str> = []
+    let found = false
+    let all = read_state(ctx)
+    if all is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if key == name { found = true }
+            parts.push("${std.json.encode(key)}: ${if key == name { mine.clone() } else { values.get(i).encode() }}")
+        }
+    }
+    if !found { parts.push("${std.json.encode(name)}: $mine") }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(ctx.state) ?? "/")?
+        // Written beside it and moved over it, so it is never half there.
+        std.sys.Fs.write_atomic(ctx.state, "{${join(parts, ", ")}}")?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Die { text: "${ctx.state}: ${kind.message()}" },
+    }
+}

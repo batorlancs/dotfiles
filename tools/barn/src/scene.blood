@@ -1,0 +1,145 @@
+/// The barn that `barn` alone draws, in pixels.
+namespace barn
+
+/// A stall's width and height, a post's width, the gable's height and how far the roof sticks out.
+pub const STALL: u64 = 44
+pub const HIGH: u64 = 34
+pub const POST: u64 = 3
+pub const GABLE: u64 = 24
+pub const EAVE: u64 = 3
+
+/// One stall: whose it is and how it is drawn.
+pub struct Stall { name: str, seen: Look, lit: bool }
+
+/// How far the gable goes from the middle in row y: a gambrel roof, flat above and steep below.
+priv fn reach(middle: f64, y: i64) -> f64 {
+    if y < 0 { return -1.0 }
+    let knee: i64 = (GABLE / 2).to_i64()
+    let low = middle - (GABLE.to_i64() - 1 - std.num.max(y, knee)).to_f64() * 0.5
+    if y >= knee { low } else { 3.0 + (low - 3.0) * y.to_f64() / knee.to_f64() }
+}
+
+/// Red boards under a dark roof with a white edge, and the loft door with its cross.
+priv fn gable(mut c: Canvas) {
+    let middle = c.w.to_f64() / 2.0
+    for y in 0..GABLE {
+        let row = y.to_i64()
+        let here = reach(middle, row)
+        for x in 0..c.w {
+            let off = (x.to_f64() + 0.5 - middle).abs()
+            if off > here { continue }
+            let colour: u32 = if off > std.f64.min(here - 2.0, reach(middle, row - 2)) { 0x2f2a33 }
+                else if off > std.f64.min(here - 3.0, reach(middle, row - 3)) { 0xe6dfd0 }
+                else if x % 4 == 0 { 0x6f2320 }
+                else if (x + y) % 11 == 0 { 0xa13a32 }
+                else { 0x8f2f2a }
+            c.set(x, y, ink(colour))
+        }
+    }
+    let door = Canvas.new(9, 9, ink(0xe6dfd0))
+    door.paste(Canvas.new(7, 7, ink(0x6f2320)), 1, 1)
+    for n in 1..8 {
+        door.set(n, n, ink(0xe6dfd0))
+        door.set(8 - n, n, ink(0xe6dfd0))
+    }
+    c.paste(door, std.f64.round_ties_even(middle).to_i64() - 4, 3)
+}
+
+priv fn stall(mut c: Canvas, n: u64, s: Stall) {
+    let top = GABLE + 3
+    let left = EAVE + POST + n * (STALL + POST)
+    let boards: u32 = if s.lit { 0x5b3f2a } else { 0x3d2c22 }
+    let seam: u32 = if s.lit { 0x4a3222 } else { 0x32241c }
+    let straw: [u32; 3] = if s.lit { [0xd9b655, 0xc29a3c, 0xa8822e] } else { [0xa98f4a, 0x967c3c, 0x836b32] }
+    for y in 0..HIGH {
+        for x in 0..STALL {
+            let colour = if y >= HIGH - 4 { straw[(x * 7 + y * 13 + x * y) % 3] }
+                else if y == HIGH - 5 && (x * 5 + n) % 4 == 0 { straw[1] }
+                else if x % 6 == 5 { seam }
+                else { boards }
+            c.set(left + x, top + y, ink(colour))
+        }
+    }
+    // The lantern on its cord, and the light it throws on the boards.
+    let lamp_x = left + 7
+    let lamp_y = top + 5
+    if s.lit {
+        for y in top..top + HIGH - 5 {
+            for x in left..left + STALL {
+                let dx = x.to_f64() - lamp_x.to_f64()
+                let dy = y.to_f64() - lamp_y.to_f64()
+                let far = (dx * dx + dy * dy).sqrt()
+                if far < 12.0 {
+                    c.dot(x.to_i64(), y.to_i64(), shade_of(0xffc45e, (120.0 * (1.0 - far / 12.0)).to_u32()))
+                }
+            }
+        }
+    }
+    let core: u32 = if s.lit { 0xfff3b0 } else { 0x3c3c46 }
+    let rim: u32 = if s.lit { 0xffd76a } else { 0x33333c }
+    c.paste(Canvas.new(1, 4, ink(0x1c1a1e)), lamp_x.to_i64(), top.to_i64())
+    let lantern = Canvas.new(3, 4, ink(0x1c1a1e))
+    for y in 1..3 {
+        lantern.set(0, y, ink(rim))
+        lantern.set(1, y, ink(core))
+        lantern.set(2, y, ink(rim))
+    }
+    c.paste(lantern, lamp_x.to_i64() - 1, top.to_i64() + 3)
+    // The computer, in the straw.
+    let art = s.seen.art.clone()
+    let skip = if art.h > HIGH - 2 { art.h - (HIGH - 2) } else { 0 }
+    let cut = art.cut(0, skip, std.num.min(art.w, STALL), art.h - skip)
+    c.stand(Look { art: cut, sign: s.seen.sign.clone() }, left.to_i64(), STALL.to_i64(),
+        (top + HIGH - 1).to_i64(), (left + STALL).to_i64())
+    // Its name on a board over the stall.
+    let name = letters(first_chars(s.name, (STALL - 4) / 4), ink(0x3a2616))
+    let board = Canvas.new(name.w + 4, 9, ink(0x6b4a2a))
+    board.paste(Canvas.new(name.w + 2, 7, ink(0xcfa86c)), 1, 1)
+    board.paste(name, 2, 2)
+    c.paste(board, (left + (STALL - board.w) / 2).to_i64(), (GABLE - 10).to_i64())
+}
+
+priv fn sky(mut c: Canvas, dots: [str; 7], colour: u32, at: i64) {
+    for y in 0..7 {
+        for x in 0..7 {
+            if dots[y].byte(x) == 'x' { c.dot(at + x.to_i64(), 1 + y.to_i64(), ink(colour)) }
+        }
+    }
+}
+
+/// The barn, its gable end open: a computer that is on stands in a lit stall under a burning
+/// lantern, one that is not sleeps in a dimmer one with the lantern out, and one that is being
+/// checked is a shape in the dark. Above the roof the moon and the stars, or the sun.
+pub fn scene(stalls: Vec<Stall>, night: bool) -> Canvas {
+    let wall = stalls.len() * (STALL + POST) + POST
+    let c = Canvas.new(wall + 2 * EAVE, GABLE + 3 + HIGH + 3, CLEAR)
+    gable(mut c)
+    // The beam over the stalls, and the ground.
+    c.paste(Canvas.new(wall, 2, ink(0xe6dfd0)), EAVE.to_i64(), GABLE.to_i64())
+    c.paste(Canvas.new(wall, 1, ink(0xb0a898)), EAVE.to_i64(), GABLE.to_i64() + 2)
+    for x in 0..c.w {
+        if x % 3 != 1 || (x >= EAVE && x < EAVE + wall) {
+            c.set(x, c.h - 3, ink(if x % 2 == 1 { 0x5f8f45 } else { 0x4f7a3a }))
+        }
+        c.set(x, c.h - 2, ink(if x * 7 % 5 != 0 { 0x4f7a3a } else { 0x3d6030 }))
+        c.set(x, c.h - 1, ink(0x3d6030))
+    }
+    let wood: [u32; 3] = [0x96724a, 0x7a5a3a, 0x59402a]
+    for n in 0..stalls.len() + 1 {
+        for i in 0..3 {
+            for y in 0..HIGH { c.set(EAVE + n * (STALL + POST) + i, GABLE + 3 + y, ink(wood[i])) }
+        }
+    }
+    for n in 0..stalls.len() { stall(mut c, n, stalls[n]) }
+    let w = c.w.to_i64()
+    if night {
+        sky(mut c, ["..xxx..", ".xxx...", "xxx....", "xxx....", "xxx....", ".xxx..x", "..xxxx."], 0xe8e4c8, w - 9)
+        let stars: [(i64, i64); 6] = [(2, 3), (9, 0), (15, 6), (5, 9), (w - 16, 7), (w - 3, 11)]
+        for (x, y) in stars {
+            if c.at(x.to_u64(), y.to_u64()) == CLEAR { c.set(x.to_u64(), y.to_u64(), ink(0xcfd3e0)) }
+        }
+    } else {
+        sky(mut c, ["...x...", ".x...x.", "..xxx..", "x.xxx.x", "..xxx..", ".x...x.", "...x..."], 0xf2c94c, 2)
+    }
+    c
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "barn"
+    entry: "barn.main"
+    toolchain: "0.0.26"
+    deps: [Dep { name: "toml", source: .Blood, caps: [] }]
+    ffi: Ffi { symbols: ["tcgetattr", "tcsetattr", "tcgetpgrp", "getpgrp"] }
+}

@@ -1,0 +1,986 @@
+-- Three pickers for moving between Rex sessions:
+--
+--   cmd+p  projects   The other projects that have a session, with the branch you
+--                     were last on there and its changes: go back to that
+--                     worktree's session. Open another project… opens one.
+--   cmd+o  worktrees  The current project's other worktrees that have a
+--                     session, the main checkout first and starred: go to
+--                     one, or open one that has no session yet.
+--   cmd+i  others     Sessions that are not a project's: go to one, type a
+--                     name for a new one in ~, or ~/dir for one there.
+--
+-- A project is a git repository: every one under ~/code and ~/dotfiles (four
+-- levels deep), and any other that zoxide knows. Each checkout of it (the
+-- main one and every worktree) gets one session:
+--   ~/code/acme/acme-frontend                          session acme
+--   ~/code/acme/acme-frontend.worktrees/feat-1-login   session acme/feat-1-login
+-- New worktrees live beside the main checkout, as above. A checkout's new
+-- session gets one tab with a shell in the checkout, and the rest is made by
+-- hand. A tab has no label, so it shows what runs in it. The .env files are
+-- not copied: run `wt sync env` when you want them.
+-- Worktrees are made and removed in a shell, by `wt new` and `wt rm`
+-- (~/.local/bin/wt), which ask the actions below for the session.
+--
+-- A state file records which session belongs to which checkout (not read
+-- from the label, so an agent may rename a session; a session from before
+-- the file is found by its label once) and the order sessions were last
+-- gone to. That order only sees the pickers: each stamps the session it is
+-- opened from and the one it goes to.
+--
+-- For wt and other scripts, without the pickers:
+--   rex do worktree_open path=<worktree>    go to its session, opened if needed
+--   rex do worktree_close path=<worktree>   close the session of a removed one
+
+local terminal = 'com.superlogical.terminal'
+local shell = 'com.superlogical.terminal.shell'
+local home = os.getenv('HOME')
+local state_dir = home .. '/.local/state/rex'
+local state_file = state_dir .. '/sessions.json'
+
+-- Where projects are looked for, four levels deep.
+local scan_roots = { home .. '/code', home .. '/dotfiles' }
+
+-- Session names for repositories whose folder name is long.
+local short_names = {
+  ['{{ .private.work.repo }}'] = '{{ .private.work.short }}',
+}
+
+-- Helpers ------------------------------------------------------------------
+
+local function trim(s)
+  return (s:gsub('^%s+', ''):gsub('%s+$', ''))
+end
+
+local function git(args, cwd)
+  local argv = { 'git' }
+  for _, a in ipairs(args) do
+    argv[#argv + 1] = a
+  end
+  return rex.exec(argv, { cwd = cwd })
+end
+
+local function tilde(path)
+  if path == home then
+    return '~'
+  end
+  if path:sub(1, #home + 1) == home .. '/' then
+    return '~' .. path:sub(#home + 1)
+  end
+  return path
+end
+
+local function untilde(path)
+  return (path:gsub('^~', home):gsub('(.)/+$', '%1'))
+end
+
+local function basename(path)
+  return path:match('([^/]+)/*$')
+end
+
+-- path is dir or a directory under it.
+local function inside(path, dir)
+  return path == dir or path:sub(1, #dir + 1) == dir .. '/'
+end
+
+-- The directory the focused pane's shell last reported, or nil.
+local function focused_dir(ctx)
+  local ok, pwd = pcall(rex.block.call, terminal, 'pwd', { block_id = ctx.block_id })
+  return ctx.block_id and ok and pwd and pwd.pwd and pwd.pwd
+    :gsub('^file://[^/]*', '')
+    :gsub('%%(%x%x)', function(hex) return string.char(tonumber(hex, 16)) end)
+end
+
+-- Tell the person something went wrong, in the palette.
+local function report(title, message)
+  rex.ui.pick { title = title, items = { { id = 'ok', title = message or '' } } }
+end
+
+local function is_dir(path)
+  local r = rex.exec({ 'test', '-d', path })
+  return r and r.ok
+end
+
+-- Repositories -------------------------------------------------------------
+
+-- `git worktree list --porcelain` as { { path, branch, detached, bare } },
+-- without worktrees whose folder is gone (git's to prune, not ours to offer).
+local function parse_worktrees(text)
+  local list, current = {}, nil
+  for line in (text .. '\n'):gmatch('([^\n]*)\n') do
+    local path = line:match('^worktree (.+)$')
+    if path then
+      current = { path = path }
+      list[#list + 1] = current
+    elseif current and line:match('^branch ') then
+      current.branch = line:match('^branch refs/heads/(.+)$') or line:match('^branch (.+)$')
+    elseif current and line == 'detached' then
+      current.detached = true
+    elseif current and line == 'bare' then
+      current.bare = true
+    elseif current and line:match('^prunable') then
+      current.prunable = true
+    end
+  end
+  local kept = {}
+  for i, wt in ipairs(list) do
+    if i == 1 or not wt.prunable then
+      kept[#kept + 1] = wt
+    end
+  end
+  return kept
+end
+
+-- { name, folder, main, list }, main checkout first in list; nil for a bare
+-- repository.
+local function make_repo(list)
+  if #list == 0 or list[1].bare then
+    return nil
+  end
+  list[1].main = true
+  local folder = basename(list[1].path)
+  return { name = short_names[folder] or folder, folder = folder, main = list[1].path, list = list }
+end
+
+-- The repository that holds dir, or nil.
+local function repository(dir)
+  local r = dir and git({ 'worktree', 'list', '--porcelain' }, dir)
+  if not (r and r.ok) then
+    return nil
+  end
+  return make_repo(parse_worktrees(r.stdout))
+end
+
+-- Every project with its worktrees, and zoxide's scores, in one process: the
+-- repositories under the scan roots and those zoxide knows (a .git folder:
+-- main checkouts only, worktrees come from git).
+local scan_script = [[
+PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
+{
+  fd -H -t d --max-depth 4 '^\.git$' "$@" 2>/dev/null
+  zoxide query -l 2>/dev/null | while IFS= read -r d; do
+    [ -d "$d/.git" ] && printf '%s\n' "$d"
+  done
+} | sed -e 's:/*$::' -e 's:/\.git$::' | sort -u | while IFS= read -r repo; do
+  printf '@repo\n'
+  git -C "$repo" worktree list --porcelain 2>/dev/null
+done
+zoxide query -l -s 2>/dev/null | sed 's/^ */@dir /'
+]]
+
+-- repos, as make_repo gives them, and dirs = { { path, score } }.
+local function scan()
+  local argv = { '/bin/sh', '-c', scan_script, 'sh' }
+  for _, root in ipairs(scan_roots) do
+    argv[#argv + 1] = root
+  end
+  local r = rex.exec(argv)
+  local repos, dirs, chunk = {}, {}, nil
+  local function flush()
+    local repo = chunk and make_repo(parse_worktrees(table.concat(chunk, '\n')))
+    if repo then
+      repos[#repos + 1] = repo
+    end
+    chunk = nil
+  end
+  for line in ((r and r.stdout or '') .. '\n'):gmatch('([^\n]*)\n') do
+    if line == '@repo' then
+      flush()
+      chunk = {}
+    elseif line:match('^@dir ') then
+      flush()
+      local score, path = line:match('^@dir (%S+) (.+)$')
+      if path then
+        dirs[#dirs + 1] = { path = path, score = tonumber(score) or 0 }
+      end
+    elseif chunk then
+      chunk[#chunk + 1] = line
+    end
+  end
+  flush()
+  return repos, dirs
+end
+
+local function slug(branch)
+  return (branch:gsub('[^%w._-]+', '-'))
+end
+
+local function session_label(repo, wt)
+  if wt.main then
+    return repo.name
+  end
+  return repo.name .. '/' .. slug(wt.branch or basename(wt.path))
+end
+
+local function find_worktree(repo, path)
+  for _, wt in ipairs(repo.list) do
+    if wt.path == path then
+      return wt
+    end
+  end
+end
+
+local function worktree_title(wt)
+  return wt.branch or ('detached at ' .. basename(wt.path))
+end
+
+-- Sessions and state -------------------------------------------------------
+
+-- Methods on a session other than the action's own need a connection
+-- attached to it, which the config's Lua can't make; the CLI attaches to the
+-- session named with -s.
+local rex_cli = '/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex'
+if not io.open(rex_cli) then
+  rex_cli = 'rex'
+end
+
+local function call_in(session_id, method, args)
+  local r, err = rex.exec({ rex_cli, 'api', 'call', '-s', session_id, method, rex.json.encode(args) })
+  if not (r and r.ok) then
+    return nil, err or trim(r.stderr)
+  end
+  return true
+end
+
+-- Open sessions in the sidebar's order, with by_id.
+local function list_sessions()
+  local r = rex.call('session.list')
+  local sessions = r and r.sessions or {}
+  local by_id = {}
+  for _, s in ipairs(sessions) do
+    by_id[s.session_id] = s
+  end
+  return sessions, by_id
+end
+
+-- {
+--   paths  = { [checkout] = session_id },  a project's sessions
+--   plain  = { [session_id] = dir },       sessions cmd+i opened in a directory
+--   recent = { [session_id] = n },         a higher n was gone to later
+-- }
+local function read_state()
+  local state
+  local f = io.open(state_file)
+  if f then
+    local ok, decoded = pcall(rex.json.decode, f:read('*a'))
+    f:close()
+    state = ok and type(decoded) == 'table' and decoded
+  end
+  state = state or {}
+  for _, key in ipairs({ 'paths', 'plain', 'recent' }) do
+    state[key] = type(state[key]) == 'table' and state[key] or {}
+  end
+  return state
+end
+
+-- Write the state, dropping sessions that are gone.
+local function save(state)
+  local _, alive = list_sessions()
+  for path, id in pairs(state.paths) do
+    if not alive[id] then
+      state.paths[path] = nil
+    end
+  end
+  for _, key in ipairs({ 'plain', 'recent' }) do
+    for id in pairs(state[key]) do
+      if not alive[id] then
+        state[key][id] = nil
+      end
+    end
+  end
+  rex.exec({ 'mkdir', '-p', state_dir })
+  local f = io.open(state_file, 'w')
+  if f then
+    f:write(rex.json.encode(state))
+    f:close()
+  end
+end
+
+local function stamp(state, session_id)
+  local top = 0
+  for _, n in pairs(state.recent) do
+    if type(n) == 'number' and n > top then
+      top = n
+    end
+  end
+  state.recent[session_id] = top + 1
+end
+
+local function recency(state, session_id)
+  local n = state.recent[session_id]
+  return type(n) == 'number' and n or 0
+end
+
+-- Record the sessions of repos' checkouts that the state doesn't know yet,
+-- found by the label they would have. Returns whether anything changed.
+local function link(state, repos, by_id)
+  local by_label = {}
+  for id, s in pairs(by_id) do
+    by_label[s.label] = by_label[s.label] or id
+  end
+  local taken = {}
+  for _, id in pairs(state.paths) do
+    taken[id] = true
+  end
+  local changed = false
+  for _, repo in ipairs(repos) do
+    for _, wt in ipairs(repo.list) do
+      local recorded = state.paths[wt.path]
+      if not (recorded and by_id[recorded]) then
+        local id = by_label[session_label(repo, wt)]
+        if id and not taken[id] then
+          state.paths[wt.path], taken[id], changed = id, true, true
+        end
+      end
+    end
+  end
+  return changed
+end
+
+-- The checkout a session belongs to, or nil.
+local function checkout_of(state, session_id)
+  for path, id in pairs(state.paths) do
+    if id == session_id then
+      return path
+    end
+  end
+end
+
+-- Show a session in the app the action came from.
+local function show(session_id, window_id)
+  pcall(rex.client.queue, 'session.select', { session_id = session_id, window_id = window_id })
+end
+
+local function switch(state, session_id)
+  stamp(state, session_id)
+  save(state)
+  show(session_id)
+  return session_id
+end
+
+-- Put a new session right after the last session of its repository, so the
+-- sidebar keeps a repository's checkouts together.
+local function place(repo, session_id)
+  local sessions = list_sessions()
+  local last
+  for i, s in ipairs(sessions) do
+    if s.session_id ~= session_id
+      and (s.label == repo.name or s.label:sub(1, #repo.name + 1) == repo.name .. '/') then
+      last = i
+    end
+  end
+  local after = last and sessions[last + 1]
+  if after and after.session_id ~= session_id then
+    call_in(session_id, 'session.move', { session_id = session_id, before_session_id = after.session_id })
+  end
+end
+
+local function terminal_block(dir)
+  return { block = { flavor = shell, options = { cwd = dir } } }
+end
+
+-- Go to the checkout's session, opening one with a shell if it has none.
+-- Returns the session id, or nil and an error.
+local function open(repo, wt)
+  local state = read_state()
+  local _, by_id = list_sessions()
+  link(state, { repo }, by_id)
+  local existing = state.paths[wt.path]
+  if existing and by_id[existing] then
+    return switch(state, existing)
+  end
+
+  local created, err = rex.call('session.create', {
+    label = session_label(repo, wt),
+    initial_windows = { { layout = terminal_block(wt.path) } },
+  })
+  if not created then
+    return nil, err
+  end
+  local id = created.session_id
+  state.paths[wt.path] = id
+  stamp(state, id)
+  save(state)
+  place(repo, id)
+  show(id)
+  return id
+end
+
+-- A session that is not a project's, named label, in dir: the one cmd+i
+-- opened there already, else a new one with a shell.
+local function open_plain(label, dir)
+  local state = read_state()
+  local _, by_id = list_sessions()
+  for id, d in pairs(state.plain) do
+    if d == dir and by_id[id] and (label == nil or by_id[id].label == label) then
+      return switch(state, id)
+    end
+  end
+  local created, err = rex.call('session.create', {
+    label = label or basename(dir) or dir,
+    initial_windows = { { layout = terminal_block(dir) } },
+  })
+  if not created then
+    return nil, err
+  end
+  state.plain[created.session_id] = dir
+  return switch(state, created.session_id)
+end
+
+-- Worktrees ----------------------------------------------------------------
+
+local function confirm(title, yes, subtitle)
+  local answer = rex.ui.pick {
+    title = title,
+    items = {
+      { id = 'yes', title = yes, subtitle = subtitle },
+      { id = 'no', title = 'Cancel' },
+    },
+  }
+  return answer == 'yes'
+end
+
+-- The session the picker is opened from goes to the top of the order, so the
+-- next picker offers it first.
+local function leaving(ctx)
+  local state = read_state()
+  if ctx.session_id then
+    stamp(state, ctx.session_id)
+  end
+  return state
+end
+
+-- cmd+p: projects ----------------------------------------------------------
+
+-- A checkout's changes, short: `+staged ~changed ?untracked ↑ahead ↓behind`,
+-- or `clean`.
+local function changes(path)
+  local r = git({ 'status', '--porcelain=v2', '--branch' }, path)
+  if not (r and r.ok) then
+    return nil
+  end
+  local staged, changed, untracked, ahead, behind = 0, 0, 0, 0, 0
+  for line in r.stdout:gmatch('[^\n]+') do
+    local a, b = line:match('^# branch%.ab %+(%d+) %-(%d+)$')
+    if a then
+      ahead, behind = tonumber(a), tonumber(b)
+    elseif line:match('^[12u] ') then
+      local x, y = line:match('^%S (.)(.)')
+      if x ~= '.' then
+        staged = staged + 1
+      end
+      if y ~= '.' then
+        changed = changed + 1
+      end
+    elseif line:match('^%? ') then
+      untracked = untracked + 1
+    end
+  end
+  local parts = {}
+  for _, p in ipairs({ { '+', staged }, { '~', changed }, { '?', untracked }, { '↑', ahead }, { '↓', behind } }) do
+    if p[2] > 0 then
+      parts[#parts + 1] = p[1] .. p[2]
+    end
+  end
+  return #parts > 0 and table.concat(parts, ' ') or 'clean'
+end
+
+-- The projects that have a session: { repo, open = { { wt, id } }, target,
+-- target_wt, recent }, target being the session gone to last.
+local function open_projects(state, by_id)
+  local projects, by_main = {}, {}
+  for path, id in pairs(state.paths) do
+    if by_id[id] then
+      local project
+      for _, p in pairs(by_main) do
+        if find_worktree(p.repo, path) then
+          project = p
+        end
+      end
+      if not project then
+        local repo = repository(path)
+        if repo then
+          project = by_main[repo.main] or { repo = repo, open = {}, recent = -1 }
+          by_main[repo.main] = project
+        end
+      end
+      local wt = project and find_worktree(project.repo, path)
+      if wt then
+        project.open[#project.open + 1] = { wt = wt, id = id }
+        if recency(state, id) > project.recent then
+          project.target, project.target_wt, project.recent = id, wt, recency(state, id)
+        end
+      end
+    end
+  end
+  for _, p in pairs(by_main) do
+    projects[#projects + 1] = p
+  end
+  return projects
+end
+
+-- Projects without a session, to open one: the most visited first.
+local function pick_other_project(state, by_id)
+  local repos, dirs = scan()
+  local function score(path)
+    local best = 0
+    for _, d in ipairs(dirs) do
+      if d.score > best and inside(d.path, path) then
+        best = d.score
+      end
+    end
+    return best
+  end
+  local rows = {}
+  for _, repo in ipairs(repos) do
+    local open = false
+    for _, wt in ipairs(repo.list) do
+      local id = state.paths[wt.path]
+      open = open or (id and by_id[id] ~= nil)
+    end
+    if not open then
+      rows[#rows + 1] = { repo = repo, score = score(repo.main) }
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.score ~= b.score then
+      return a.score > b.score
+    end
+    return a.repo.name < b.repo.name
+  end)
+  local items, chosen = {}, {}
+  for i, row in ipairs(rows) do
+    items[#items + 1] = { id = tostring(i), title = row.repo.name, subtitle = tilde(row.repo.main), icon = 'folder' }
+    chosen[tostring(i)] = row.repo
+  end
+  local choice = rex.ui.pick {
+    title = 'Open project',
+    placeholder = 'Filter projects, or type ~/path to a repository',
+    items = items,
+    allow_other = true,
+  }
+  if choice == nil then
+    return true
+  end
+  if type(choice) == 'table' then
+    local dir = untilde(trim(choice.text))
+    local repo = is_dir(dir) and repository(dir)
+    if not repo then
+      return nil, 'not a git repository: ' .. choice.text
+    end
+    return open(repo, find_worktree(repo, dir) or repo.list[1])
+  end
+  local repo = chosen[choice]
+  return open(repo, repo.list[1])
+end
+
+rex.action {
+  name = 'projects',
+  title = 'Projects…',
+  description = 'Go to a project that has a session, back to the worktree you were last in there',
+  keywords = 'project repository repo switch session',
+  run = function(ctx)
+    local state = leaving(ctx)
+    local _, by_id = list_sessions()
+    -- A session from before the state file, found by its label once.
+    local here = checkout_of(state, ctx.session_id) or focused_dir(ctx)
+    local here_repo = here and repository(here)
+    if here_repo then
+      link(state, { here_repo }, by_id)
+    end
+    save(state)
+
+    -- Every project but the current one, the latest gone to first.
+    local projects = {}
+    for _, p in ipairs(open_projects(state, by_id)) do
+      if not (here_repo and p.repo.main == here_repo.main) then
+        projects[#projects + 1] = p
+      end
+    end
+    table.sort(projects, function(a, b)
+      if a.recent ~= b.recent then
+        return a.recent > b.recent
+      end
+      return a.repo.name < b.repo.name
+    end)
+
+    local items, chosen = {}, {}
+    for i, p in ipairs(projects) do
+      -- The branch it goes to, then the other open worktrees.
+      local others = {}
+      for _, o in ipairs(p.open) do
+        if o.id ~= p.target then
+          others[#others + 1] = worktree_title(o.wt)
+        end
+      end
+      table.sort(others)
+      local subtitle = '⎇ ' .. worktree_title(p.target_wt)
+      if #others > 0 then
+        subtitle = subtitle .. '   also open: ' .. table.concat(others, ', ')
+      end
+      local status = changes(p.target_wt.path)
+      items[#items + 1] = {
+        id = tostring(i),
+        title = p.repo.name,
+        subtitle = subtitle,
+        icon = p.target_wt.main and 'folder' or 'branch',
+        detail = status,
+      }
+      chosen[tostring(i)] = p
+    end
+    items[#items + 1] = { id = ':other', title = 'Open another project…', icon = 'plus' }
+
+    local choice = rex.ui.pick {
+      title = 'Projects',
+      placeholder = 'Filter projects',
+      items = items,
+    }
+    if choice == nil then
+      return
+    end
+    local ok, err
+    if choice == ':other' then
+      ok, err = pick_other_project(read_state(), by_id)
+    else
+      ok = switch(read_state(), chosen[choice].target)
+    end
+    if not ok then
+      report('Projects', err)
+    end
+  end,
+}
+
+-- cmd+o: this project's worktrees ------------------------------------------
+
+rex.action {
+  name = 'worktrees',
+  title = 'Worktrees…',
+  description = "Go to another worktree of the current project",
+  keywords = 'git worktree branch session switch',
+  run = function(ctx)
+    local state = leaving(ctx)
+    local _, by_id = list_sessions()
+    local here = checkout_of(state, ctx.session_id) or focused_dir(ctx)
+    local repo = repository(here)
+    if not repo then
+      save(state)
+      return report('Worktrees', 'This session is not in a project: cmd+p goes to one')
+    end
+    link(state, { repo }, by_id)
+    save(state)
+
+    -- The other worktrees that have a session: the main checkout first,
+    -- marked, then the latest gone to first. The rest are behind a row.
+    local rows, closed = {}, {}
+    for _, wt in ipairs(repo.list) do
+      local id = state.paths[wt.path]
+      if not (id and by_id[id]) then
+        closed[#closed + 1] = wt
+      elseif id ~= ctx.session_id then
+        rows[#rows + 1] = { wt = wt, recent = recency(state, id) }
+      end
+    end
+    table.sort(rows, function(a, b)
+      if a.wt.main ~= b.wt.main then
+        return a.wt.main == true
+      end
+      return a.recent > b.recent
+    end)
+    local items = {}
+    for _, row in ipairs(rows) do
+      local wt = row.wt
+      local status = changes(wt.path) or ''
+      items[#items + 1] = {
+        id = wt.path,
+        title = worktree_title(wt),
+        subtitle = (wt.main and '★ main checkout · ' or '') .. tilde(wt.path),
+        icon = wt.main and 'star' or 'branch',
+        detail = wt.main and ('main · ' .. status) or status,
+      }
+    end
+    if #closed > 0 then
+      items[#items + 1] = { id = ':open', title = 'Open another worktree…', icon = 'folder' }
+    end
+    if #items == 0 then
+      return report('Worktrees', repo.name .. ' has no other worktree: `wt new <branch>` makes one')
+    end
+
+    local choice = rex.ui.pick {
+      title = repo.name .. ' worktrees',
+      placeholder = 'Filter worktrees',
+      items = items,
+    }
+    if choice == nil then
+      return
+    end
+    local ok, err
+    if choice == ':open' then
+      local list = {}
+      for _, wt in ipairs(closed) do
+        list[#list + 1] = {
+          id = wt.path,
+          title = worktree_title(wt),
+          subtitle = (wt.main and '★ main checkout · ' or '') .. tilde(wt.path),
+          icon = wt.main and 'star' or 'branch',
+        }
+      end
+      local path = rex.ui.pick { title = 'Open worktree of ' .. repo.name, placeholder = 'Filter worktrees', items = list }
+      if path == nil then
+        return
+      end
+      ok, err = open(repo, find_worktree(repo, path))
+    else
+      ok, err = open(repo, find_worktree(repo, choice))
+    end
+    if not ok then
+      report('Worktrees', err)
+    end
+  end,
+}
+
+-- cmd+i: sessions that are not a project's ---------------------------------
+
+rex.action {
+  name = 'others',
+  title = 'Other Sessions…',
+  description = "Go to a session that is not a project's, or start one by name or directory",
+  keywords = 'session scratch other switch new close',
+  run = function(ctx)
+    local state = leaving(ctx)
+    save(state)
+    local sessions = list_sessions()
+    local project = {}
+    for _, id in pairs(state.paths) do
+      project[id] = true
+    end
+
+    local order = {}
+    for i, s in ipairs(sessions) do
+      if not project[s.session_id] and s.session_id ~= ctx.session_id then
+        order[#order + 1] = { s = s, i = i, n = recency(state, s.session_id) }
+      end
+    end
+    table.sort(order, function(a, b)
+      if a.n ~= b.n then
+        return a.n > b.n
+      end
+      return a.i < b.i
+    end)
+
+    local items = {}
+    for _, o in ipairs(order) do
+      local dir = state.plain[o.s.session_id]
+      items[#items + 1] = {
+        id = o.s.session_id,
+        title = o.s.label,
+        subtitle = dir and tilde(dir),
+        icon = 'terminal',
+      }
+    end
+    items[#items + 1] = { id = ':new', title = 'New session…', icon = 'plus' }
+    if #order > 0 then
+      items[#items + 1] = { id = ':close', title = 'Close session…' }
+    end
+
+    local choice = rex.ui.pick {
+      title = 'Other sessions',
+      placeholder = 'Filter, or type a name for a new session, or ~/dir',
+      items = items,
+      allow_other = true,
+    }
+    if choice == ':new' then
+      choice = rex.ui.input { title = 'New session', placeholder = 'name, or ~/dir', confirm = 'Create session' }
+      choice = choice and { text = choice }
+    end
+    if choice == nil then
+      return
+    end
+
+    local ok, err
+    if type(choice) == 'table' then
+      local text = trim(choice.text)
+      if text == '' then
+        return
+      end
+      if text:match('^[~/]') then
+        local dir = untilde(text)
+        if not is_dir(dir) then
+          return report('Other sessions', 'no such directory: ' .. text)
+        end
+        ok, err = open_plain(nil, dir)
+      else
+        ok, err = open_plain(text, home)
+      end
+    elseif choice == ':close' then
+      local list = {}
+      for _, o in ipairs(order) do
+        list[#list + 1] = { id = o.s.session_id, title = o.s.label, icon = 'terminal' }
+      end
+      local id = rex.ui.pick { title = 'Close session', placeholder = 'Filter sessions', items = list }
+      if not id then
+        return
+      end
+      local label
+      for _, o in ipairs(order) do
+        if o.s.session_id == id then
+          label = o.s.label
+        end
+      end
+      if confirm('Close ' .. label .. '?', 'Close', 'Ends every program running in it') then
+        ok, err = call_in(id, 'session.destroy', { session_id = id })
+        save(read_state())
+      else
+        return
+      end
+    else
+      ok = switch(read_state(), choice)
+    end
+    if not ok then
+      report('Other sessions', err)
+    end
+  end,
+}
+
+-- For scripts --------------------------------------------------------------
+
+rex.action {
+  name = 'worktree_open',
+  title = 'Open Worktree',
+  description = "Go to a worktree's session, opening it if it has none",
+  args = { path = 'string' },
+  run = function(_, args)
+    local repo = repository(args.path)
+    local wt = repo and find_worktree(repo, args.path)
+    if not wt then
+      error('not a worktree: ' .. tostring(args.path))
+    end
+    local id, err = open(repo, wt)
+    if not id then
+      error(err)
+    end
+    return { session_id = id }
+  end,
+}
+
+rex.action {
+  name = 'worktree_close',
+  title = 'Close Worktree Session',
+  description = "Close the session of a worktree that was removed",
+  args = { path = 'string' },
+  run = function(_, args)
+    local state = read_state()
+    local _, by_id = list_sessions()
+    local id = state.paths[args.path]
+    state.paths[args.path] = nil
+    save(state)
+    if id and by_id[id] then
+      call_in(id, 'session.destroy', { session_id = id })
+    end
+  end,
+}
+
+-- For pick ----------------------------------------------------------------
+
+-- What pick's Rex lists are made of (~/code/pick, Sources/Rex.swift): every
+-- project with its checkouts, the session each one has, when it was last
+-- gone to and its changes, and the sessions that are not a project's. A
+-- project without a session is there too, with zoxide's score, to open one.
+-- Nothing is written: a session from before the state file is found by its
+-- label here as well, but only the pickers record that.
+rex.action {
+  name = 'session_tree',
+  title = 'Session Tree',
+  description = "Every project with its worktrees and their sessions, as data for pick",
+  run = function()
+    local state = read_state()
+    local sessions, by_id = list_sessions()
+    local repos, dirs = scan()
+    -- A project that was opened by its path, outside the scan and zoxide.
+    local known = {}
+    for _, repo in ipairs(repos) do
+      for _, wt in ipairs(repo.list) do
+        known[wt.path] = true
+      end
+    end
+    for path, id in pairs(state.paths) do
+      if by_id[id] and not known[path] then
+        local repo = repository(path)
+        if repo then
+          repos[#repos + 1] = repo
+          for _, wt in ipairs(repo.list) do
+            known[wt.path] = true
+          end
+        end
+      end
+    end
+    link(state, repos, by_id)
+
+    local function score(path)
+      local best = 0
+      for _, d in ipairs(dirs) do
+        if d.score > best and inside(d.path, path) then
+          best = d.score
+        end
+      end
+      return best
+    end
+
+    local projects, taken = {}, {}
+    for _, repo in ipairs(repos) do
+      local checkouts, open = {}, false
+      for _, wt in ipairs(repo.list) do
+        local id = state.paths[wt.path]
+        if not (id and by_id[id]) then
+          id = nil
+        end
+        if id then
+          open, taken[id] = true, true
+        end
+        checkouts[#checkouts + 1] = {
+          path = wt.path,
+          branch = worktree_title(wt),
+          main = wt.main == true,
+          session_id = id,
+          recent = id and recency(state, id) or 0,
+          changes = id and changes(wt.path) or nil,
+        }
+      end
+      projects[#projects + 1] = {
+        name = repo.name,
+        path = repo.main,
+        open = open,
+        score = open and 0 or score(repo.main),
+        checkouts = checkouts,
+      }
+    end
+
+    local others = {}
+    for _, s in ipairs(sessions) do
+      if not taken[s.session_id] then
+        others[#others + 1] = {
+          session_id = s.session_id,
+          label = s.label,
+          dir = state.plain[s.session_id],
+          recent = recency(state, s.session_id),
+        }
+      end
+    end
+    return { projects = projects, others = others }
+  end,
+}
+
+-- pick went to a session: it counts in the order the pickers list them in.
+rex.action {
+  name = 'session_stamp',
+  title = 'Stamp Session',
+  description = 'Record that a session was gone to from outside the pickers',
+  args = { session = 'string' },
+  run = function(_, args)
+    local state = read_state()
+    stamp(state, args.session)
+    save(state)
+  end,
+}
+
+rex.bind('cmd+p', 'projects')
+rex.bind('cmd+o', 'worktrees')
+rex.bind('cmd+i', 'others')

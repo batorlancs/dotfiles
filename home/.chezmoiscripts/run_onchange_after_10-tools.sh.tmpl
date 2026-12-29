@@ -1,0 +1,39 @@
+#!/bin/sh
+# Install my programs that have their own repository. A command that is already
+# in ~/.local/bin is left alone, and so is an existing checkout: no pull, no
+# reset. chezmoi runs this again when the list changes. It has to come before
+# the 20-service scripts, which start some of these programs.
+set -u
+
+# install_tool <name> <clone url> <folder under $HOME> [install command] [note]
+# The install command runs in the checkout and is ./run when none is given.
+install_tool() {
+  name=$1 url=$2 dir="$HOME/$3" install=${4:-./run} note=${5:-}
+  [ -x "$HOME/.local/bin/$name" ] && return
+  if [ ! -d "$dir" ]; then
+    if [ -z "$url" ]; then
+      echo "$name: no checkout at $dir and no clone URL, skipping"
+      return
+    fi
+    mkdir -p "$(dirname "$dir")"
+    git clone "$url" "$dir" || { echo "$name: could not clone $url"; return; }
+  fi
+  if (cd "$dir" && sh -c "$install"); then
+    [ -z "$note" ] || echo "$name: $note"
+  else
+    echo "$name: '$install' failed in $dir; fix it and run it again"
+  fi
+}
+
+# The public ones, from .chezmoidata/tools.toml.
+{{ range .tools -}}
+install_tool {{ .name | quote }} {{ .url | quote }} {{ .dir | quote }}
+{{ end }}
+# ji, the Jira CLI of jira-cli-bridge. It is here and not in tools.toml because
+# its folder is a private value. It has no remote yet, so there is no clone URL:
+# a missing checkout is only reported. The install is editable, so `ji` keeps
+# following the checkout.
+install_tool ji "" {{ .private.work.ji_dir | quote }} \
+  "uv tool install --force --editable ." \
+  "store your Jira personal access token once with: ji token"
+exit 0

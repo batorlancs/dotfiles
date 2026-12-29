@@ -1,0 +1,88 @@
+/// This Mac's side: the terminal, the paths, and what both are asked for once at the start.
+namespace barn
+
+/// What ends a command: `text` goes to stderr after "barn: ", and the exit status is 1.
+@derive(Show)
+pub struct Die { text: str }
+
+/// The few terminal calls the standard library has no exact match for: its raw mode throws away
+/// keys that were typed ahead, and barn keeps them.
+pub extern service TermSys {
+    fn tcgetattr(fd: i32, @ptr mut keys: [u64]) -> i32 = "tcgetattr"
+    fn tcsetattr(fd: i32, how: i32, @ptr keys: [u64]) -> i32 = "tcsetattr"
+    fn tcgetpgrp(fd: i32) -> i32 = "tcgetpgrp"
+    fn getpgrp() -> i32 = "getpgrp"
+}
+
+/// One character in the screen's pixels.
+@derive(Copy, Eq)
+pub struct Cell { wide: u64, high: u64 }
+
+pub struct Ctx {
+    config: str
+    state: str
+    help_style: str
+    tailscale: str
+    ssh_port: u16
+    out_tty: bool
+    in_tty: bool
+    /// Only at a terminal that takes pictures and says how big a character is.
+    cell: Option<Cell>
+    columns: u64
+    lines: u64
+}
+
+priv fn number_of(name: str) -> u64 needs { std.sys.Env } {
+    std.num.parse_u64(std.sys.Env.var(name) ?? "") ?? 0
+}
+
+pub fn Ctx.open() -> Ctx needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let out_tty = std.sys.Stdio.is_tty(1)
+    let size = try std.os.term_winsize(1)
+    let columns = number_of("COLUMNS")
+    let lines = number_of("LINES")
+    let cell: Option<Cell> = .None
+    if size is .Ok(w) {
+        if columns == 0 { columns = w.cols.to_u64() }
+        if lines == 0 { lines = w.rows.to_u64() }
+        let program = std.sys.Env.var("TERM_PROGRAM") ?? ""
+        let takes = program == "rex" || program == "ghostty" || std.sys.Env.var("KITTY_WINDOW_ID").is_some()
+        // Neovim's terminal sits inside such a terminal and takes no pictures.
+        let inside = std.sys.Env.var("NVIM").is_some()
+        if out_tty && takes && !inside && w.rows > 0 && w.cols > 0 && w.x_pixels > 0 && w.y_pixels > 0 {
+            cell = .Some(Cell {
+                wide: std.f64.round_ties_even(w.x_pixels.to_f64() / w.cols.to_f64()).to_u64(),
+                high: std.f64.round_ties_even(w.y_pixels.to_f64() / w.rows.to_f64()).to_u64(),
+            })
+        }
+    }
+    let port = number_of("BARN_SSH_PORT")
+    Ctx {
+        config: "$home/.config/barn/hosts.toml",
+        state: "$home/.local/state/barn/state.json",
+        // The colours glow draws the help in, from the palette; without it, glow's dark style.
+        help_style: "$home/.config/barn/help-style.json",
+        // Not on PATH: the Mac app keeps its command inside itself. This one and the port are only
+        // ever set by compare/compare.py, which has no other computers to talk to.
+        tailscale: std.sys.Env.var("BARN_TAILSCALE") ?? "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ssh_port: if port == 0 { 22 } else { port.to_u16() },
+        out_tty,
+        in_tty: std.sys.Stdio.is_tty(0),
+        cell,
+        columns: if columns == 0 { 80 } else { columns },
+        lines: if lines == 0 { 24 } else { lines },
+    }
+}
+
+/// `text` in a colour, at a terminal.
+pub fn Ctx.paint(ctx: Ctx, code: u64, text: str) -> str {
+    if ctx.out_tty { "\x1b[${code}m$text\x1b[0m" } else { "$text" }
+}
+
+/// Writes to stdout. Nobody reading it any more is not an error.
+pub fn put(text: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(text)
+}
+
+pub fn say(text: str) needs { std.sys.Stdio } { put("$text\n") }

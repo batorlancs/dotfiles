@@ -1,0 +1,59 @@
+#!/bin/sh
+# Sets up a new Mac from this repository: Homebrew and what the Brewfile lists,
+# the zsh prompt, the private values, then `chezmoi apply`. Every step is
+# skipped when it is already done, so it is safe to run again. On a Mac that
+# chezmoi already manages it stops before the apply: use `chezmoi diff` and
+# `chezmoi apply` there.
+set -eu
+
+step() { printf '\n==> %s\n' "$*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+cd "$(dirname "$0")"
+REPO=$(pwd -P)
+
+[ "$(uname)" = Darwin ] || { echo "install: this setup is for macOS" >&2; exit 1; }
+if [ "$REPO" != "$HOME/dotfiles" ]; then
+  echo "install: the repository has to be in ~/dotfiles, and this one is in $REPO" >&2
+  exit 1
+fi
+
+step "Homebrew"
+if ! have brew && [ ! -x /opt/homebrew/bin/brew ]; then
+  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+fi
+have brew || eval "$(/opt/homebrew/bin/brew shellenv)"
+brew bundle --file "$REPO/Brewfile" --no-upgrade
+
+step "Oh My Zsh and Powerlevel10k"
+OMZ="$HOME/.oh-my-zsh"
+[ -d "$OMZ" ] || git clone --depth 1 https://github.com/ohmyzsh/ohmyzsh.git "$OMZ"
+[ -d "$OMZ/custom/themes/powerlevel10k" ] ||
+  git clone --depth 1 https://github.com/romkatv/powerlevel10k.git "$OMZ/custom/themes/powerlevel10k"
+
+step "uv and Bun"
+[ -x "$HOME/.local/bin/uv" ] || have uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+[ -x "$HOME/.bun/bin/bun" ] || have bun || curl -fsSL https://bun.sh/install | bash
+
+step "Private values"
+PRIVATE="$REPO/home/.chezmoidata/private.toml"
+if [ ! -f "$PRIVATE" ]; then
+  cp "$REPO/home/.chezmoidata/private.example.toml" "$PRIVATE"
+  echo "Made $PRIVATE from the example."
+  echo "Fill in the real values, then run ./install again."
+  exit 0
+fi
+echo "$PRIVATE is there"
+
+step "chezmoi"
+if [ -f "$HOME/.config/chezmoi/chezmoi.toml" ]; then
+  echo "chezmoi already manages this Mac. See what would change with: chezmoi diff"
+  exit 0
+fi
+[ -x "$HOME/.blood/bin/blood" ] ||
+  echo "Blood is not in ~/.blood: barn is not built until it is (tools/barn/README.md)."
+chezmoi init --source "$REPO"
+chezmoi apply
+
+step "Done"
+echo "Open a new terminal. The scripts above said what they could not install."

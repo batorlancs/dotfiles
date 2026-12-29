@@ -1,0 +1,11 @@
+#!/bin/sh
+# Builds barn and installs it as ~/.local/bin/barn. It needs Blood in ~/.blood, the version that
+# package.blood names: Blood changes in ways that break older code.
+set -e
+cd "$(dirname "$0")"
+PATH="$HOME/.blood/bin:$PATH"
+command -v blood >/dev/null || { echo "barn: Blood is not installed in ~/.blood" >&2; exit 1; }
+blood build barn.main -o barn
+mkdir -p "$HOME/.local/bin"
+install -m 755 barn "$HOME/.local/bin/barn"
+echo "Installed ~/.local/bin/barn"

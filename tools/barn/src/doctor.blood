@@ -1,0 +1,114 @@
+/// `barn <computer> doctor`: every link between this Mac and it.
+namespace barn
+
+/// Counts what is wrong while it says what is right.
+priv struct Checks { colours: bool, failed: u64 }
+
+priv fn Checks.that(mut c: Checks, ok: bool, good: str, bad: str, fix: str) -> bool needs { std.sys.Stdio } {
+    let mark = if ok { "ok  " } else { "FAIL" }
+    if c.colours { mark = "\x1b[${if ok { "32" } else { "31" }}m$mark\x1b[0m" }
+    say("$mark  ${if ok { good.clone() } else { bad.clone() }}")
+    if !ok {
+        c.failed += 1
+        if !fix.is_empty() { say("      $fix") }
+    }
+    ok
+}
+
+priv fn waiting<R: std.Portable>(j: Job, label: str, body: (view Mutex<Wait>) -> Result<R, Die> from {}) -> R
+    needs { Front } fails { Die } {
+    loading(j.ctx, j.hosts, .Spinner, "$label ${j.host().name}", .Checking, [], body)?
+}
+
+priv fn text_of(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn plain(mac: str) -> str { std.text.lower(mac.replace(":", "").replace("-", "")) }
+
+/// `card` is what the computer says of its network card, `arm` how to let it be woken.
+priv fn check_wake(mut c: Checks, config: str, way: Wake, card: std.json.Value, armed: bool, arm: str) needs { std.sys.Stdio } {
+    let _ = c.that(armed, "its network card may wake it", "its network card may not wake it", arm)
+    let lan = strings(card, "lan")
+    let known: Vec<str> = []
+    for ip in lan { if !ip.is_empty() { known.push(ip.clone()) } }
+    let now = if known.is_empty() { "unknown" } else { join(known, ", ") }
+    let _ = c.that(is_in(lan, way.lan), "its home address is still ${way.lan}",
+        "its home address is now $now, not ${way.lan}", "Change lan in $config")
+    let mac = text_of(card, "mac")
+    let _ = c.that(plain(mac) == plain(way.mac), "its hardware address is right",
+        "its hardware address is ${if mac.is_empty() { "unknown" } else { mac.clone() }}, not ${way.mac}", "Change mac in $config")
+}
+
+pub fn act_doctor(j: Job, _args: Vec<str>) -> i64 needs { Front } fails { Die } {
+    let h = j.host()
+    let ctx = j.ctx.clone()
+    let at = h.need_ssh(ctx)?
+    let name = h.name.clone()
+    let c = Checks { colours: ctx.out_tty, failed: 0 }
+    if h.wake.is_some() {
+        let _ = c.that(home_address(h).is_some(), "this Mac is on its home network", "this Mac is not on its home network",
+            "Connecting still works through Tailscale; waking does not.")
+    }
+    let online = waiting(j, "asking Tailscale about") { _ =>
+        .Ok(if peer_of(tailscale(ctx), h) is .Some(p) { p.online } else { false })
+    }?
+    let _ = c.that(online, "Tailscale sees it online", "Tailscale does not see it online",
+        "It is asleep or off, or Tailscale is not running on one side. Try: barn $name wake")
+    let windows = false
+    if h.backup(ctx)?.is_some() {
+        let up = waiting(j, "checking Windows' ssh on") { _ => try backup_up(ctx, h) }?
+        windows = c.that(up, "Windows' own ssh answers (the backup way in)", "Windows' own ssh does not answer (the backup way in)",
+            "If it is on, run ~/.config/barn/windows-ssh.ps1 on it again (its first lines say how).")
+    }
+    // Works while someone is signed in to Windows, which the task needs.
+    let again = "Start it again:\n      barn $name windows 'schtasks /run /tn \"WSL SSH Proxy\"'"
+    let open = waiting(j, "checking the ssh port on") { _ => .Ok(port_open(ctx, h)) }?
+    if !c.that(open, "it answers on the ssh port", "it does not answer on the ssh port",
+        if windows { "Windows is on, so the forward to WSL is missing. $again" } else { "" }) { return 1 }
+    let text = waiting(j, "checking inside") { _ => try agent(h, at, "doctor") }?
+    let why = if windows { "WSL is probably not running. $again" }
+        else if h.os == "wsl" { "WSL is probably not running: log in to Windows and open Ubuntu." }
+        else { "" }
+    if !c.that(text.is_some(), "ssh logs in", "the port is open, but ssh does not log in", why) { return 1 }
+    let d = std.json.Value.parse(text ?? "") ?? .Null
+    if h.os == "linux" { check_linux(mut c, ctx.config, h, d) }
+    if h.os == "wsl" && !check_wsl(mut c, ctx.config, h, d) { return 1 }
+    if c.failed > 0 { 1 } else { 0 }
+}
+
+priv fn check_linux(mut c: Checks, config: str, h: Host, d: std.json.Value) needs { std.sys.Stdio } {
+    let setup = "Run ~/.config/barn/linux-setup.sh on it (its first lines say how)."
+    let suspend = text_of(d, "suspend")
+    let off = text_of(d, "off")
+    let _ = c.that(suspend == "yes", "it may be put to sleep over ssh",
+        "it may not be put to sleep over ssh (logind says: $suspend)", setup)
+    let _ = c.that(off == "yes" && text_of(d, "restart") == "yes", "it may be turned off and restarted over ssh",
+        "it may not be turned off or restarted over ssh (logind says: $off)", setup)
+    if h.wake is .Some(way) {
+        let card: std.json.Value = .Null
+        if d.get_view("cards") is .Some(cards) && cards.get_view(way.device) is .Some(mine) { card = mine.to_owned() }
+        check_wake(mut c, config, way, card, flag(card, "armed"), setup)
+    }
+}
+
+/// False when Windows does not answer, and there is no more to check.
+priv fn check_wsl(mut c: Checks, config: str, h: Host, d: std.json.Value) -> bool needs { std.sys.Stdio } {
+    let _ = c.that(flag(d, "keepalive"), "WSL is kept running", "nothing keeps WSL running, so Windows will stop it",
+        "On it, run the task: schtasks /run /tn \"WSL SSH Proxy\"")
+    let w: std.json.Value = if d.get_view("windows") is .Some(x) { x.to_owned() } else { .Null }
+    if !c.that(!w.is_null(), "Windows answers from WSL", "Windows does not answer from WSL", "") { return false }
+    let task = text_of(w, "task")
+    let _ = c.that(task == "Ready" || task == "Running", "the login task that starts WSL is on",
+        "the login task that starts WSL is missing or off", "Task Scheduler > WSL SSH Proxy")
+    let _ = c.that(flag(w, "script"), "that task keeps WSL running", "update-wsl-proxy.ps1 lost its 'sleep infinity' line", "")
+    let forwards = false
+    for word in text_of(w, "proxy").split(" ") { if is_in(strings(d, "ip"), word.trim()) { forwards = true } }
+    let _ = c.that(forwards, "Windows forwards ssh to WSL's address", "Windows forwards ssh to an old WSL address",
+        "Run the task WSL SSH Proxy again.")
+    if h.wake is .Some(way) {
+        check_wake(mut c, config, way, w, is_in(strings(w, "armed"), way.device),
+            "In an admin terminal there: powercfg /deviceenablewake \"${way.device}\"")
+    }
+    true
+}

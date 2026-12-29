@@ -1,0 +1,630 @@
+#!/usr/bin/env bash
+# ct - manage ssh port forwards into the linux dev box.
+#
+# Replaces the old `ct`/`ctf` zsh aliases. Those blocked the shell forever, so the
+# only way to use them was `ct &`, which orphaned autossh onto launchd with no
+# controlling terminal: the tunnel kept running, invisible in every pane and
+# impossible to stop with ctrl-c. A second copy was worse - ExitOnForwardFailure
+# rejects ports the first copy already holds, so autossh just respawned forever.
+#
+# Now there is exactly one ssh connection, an ssh ControlMaster kept alive by a
+# small supervisor loop (`ct __supervise`, recorded in a pidfile). Forwards are
+# added and removed on that live connection with `ssh -O forward` / `-O cancel`,
+# so starting or stopping one group never drops the others. `-O forward` of a
+# forward that already exists is a no-op inside ssh, and a lock serialises every
+# ct that changes state, so a duplicate tunnel or a duplicate forward cannot
+# happen. The wanted groups live in a state file; after a reconnect the
+# supervisor forwards them again.
+
+set -u
+
+CT_HOST="${CT_HOST:-{{ .private.turul.ssh }}}"
+CT_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/{{ .private.work.short }}-tunnel"
+CT_PIDFILE="$CT_STATE_DIR/ct.pid"
+CT_WANT_FILE="$CT_STATE_DIR/ct.groups"
+CT_LEGACY_EXCLUDE="$CT_STATE_DIR/ct.exclude" # written by the old autossh version
+CT_SOCK="$CT_STATE_DIR/ctl"
+CT_LOCK="$CT_STATE_DIR/lock"
+CT_LOG="$CT_STATE_DIR/ct.log"
+
+# name|port[,port...]   - a port may be "local:host:remote" or just "port".
+# The list is ct_groups in private.toml.
+CT_GROUPS=(
+{{- range .private.work.ct_groups }}
+  {{ . | quote }}
+{{- end }}
+)
+
+usage() {
+  cat <<'EOF'
+Usage: ct <command> [groups]
+
+Groups can be given space or comma separated; `all` means every group.
+
+Commands:
+  start              Forward every group. Groups already up stay up, missing
+                     ones are added, so this also repairs a partial tunnel.
+  start a b          Add groups a and b; whatever already runs keeps running.
+  start -x a,b       Forward every group except a and b (the old `ctf`).
+  only a b           Forward exactly a and b: add what is missing, drop the rest.
+  stop               Stop everything and close the connection.
+  stop a b           Stop forwarding a and b; the rest keeps running. Stopping
+                     the last group closes the connection.
+  restart            Reconnect with the same groups (for a wedged tunnel).
+  status             Every group with its state: on, off, DOWN or PART (some
+                     of its ports are not listening), and who holds a port.
+  groups             List the groups and the ports they forward.
+  help, --help       This text.
+
+Examples:
+  ct start                       # all up
+  ct stop                        # all down
+  ct start -x frontend,ollama    # everything else
+  ct stop supabase               # drop one, keep the others
+  ct start supabase kafka-ui     # bring them (back) up
+  ct only supabase,auth
+
+Notes:
+  - A group only exists if the repo publishes that port on the host, so services
+    without a published port (postprocessor, pii_detector, the torch/xgboost
+    services, ...) have nothing to forward and cannot be listed here.
+  - A forward is just a listening port here; it does not start the service on the
+    box. A group whose service is down shows as on, and connections to it fail.
+  - Log: ~/.local/state/{{ .private.work.short }}-tunnel/ct.log
+EOF
+}
+
+die() {
+  printf 'ct: %s\n' "$1" >&2
+  exit 1
+}
+
+log() {
+  printf '%s %s\n' "$(date '+%F %T')" "$*"
+}
+
+# ---------------------------------------------------------------------------
+# Groups
+
+all_groups() {
+  local entry
+  for entry in "${CT_GROUPS[@]}"; do
+    printf '%s\n' "${entry%%|*}"
+  done
+}
+
+# Echo the comma-separated spec for a group, or fail if the name is unknown.
+group_spec() {
+  local want=$1 entry
+  for entry in "${CT_GROUPS[@]}"; do
+    if [ "${entry%%|*}" = "$want" ]; then
+      printf '%s' "${entry#*|}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# One "local:host:remote" forward spec per line.
+group_forwards() {
+  local spec p
+  spec=$(group_spec "$1") || return 1
+  local IFS=','
+  for p in $spec; do
+    case "$p" in
+      *:*) printf '%s\n' "$p" ;;
+      *) printf '%s:localhost:%s\n' "$p" "$p" ;;
+    esac
+  done
+}
+
+# "3000" or "11435->11434", space separated, for display.
+group_ports_label() {
+  local spec out='' rest
+  while IFS= read -r spec; do
+    rest=${spec#*:}
+    if [ "${spec%%:*}" = "${rest##*:}" ] && [ "${rest%%:*}" = localhost ]; then
+      out="$out ${spec%%:*}"
+    else
+      out="$out ${spec%%:*}->${rest##*:}"
+    fi
+  done < <(group_forwards "$1")
+  printf '%s' "${out# }"
+}
+
+# Turn arguments like "a,b c" or "all" into validated group names, one line
+# each. Unknown names fail up front, so a typo cannot silently change the set.
+parse_groups() {
+  local arg name unknown='' out=''
+  for arg in "$@"; do
+    for name in ${arg//,/ }; do
+      if [ "$name" = all ]; then
+        out="$out $(all_groups | tr '\n' ' ')"
+      elif group_spec "$name" >/dev/null; then
+        out="$out $name"
+      else
+        unknown="$unknown $name"
+      fi
+    done
+  done
+  if [ -n "$unknown" ]; then
+    printf 'ct: unknown group(s):%s\n' "$unknown" >&2
+    printf 'ct: run `ct groups` to see the list\n' >&2
+    return 1
+  fi
+  printf '%s\n' $out
+}
+
+# Normalise any mix of names to a deduplicated list in CT_GROUPS order.
+ordered() {
+  local set=" $* " name
+  for name in $(all_groups); do
+    case "$set" in *" $name "*) printf '%s\n' "$name" ;; esac
+  done
+}
+
+# Names in $1 that are not in $2.
+minus() {
+  local drop=" $(printf '%s' "$2" | tr '\n' ' ') " name
+  for name in $1; do
+    case "$drop" in *" $name "*) ;; *) printf '%s\n' "$name" ;; esac
+  done
+}
+
+read_wanted() {
+  [ -r "$CT_WANT_FILE" ] && cat "$CT_WANT_FILE"
+}
+
+write_wanted() {
+  mkdir -p "$CT_STATE_DIR"
+  ordered "$@" | tr '\n' ' ' | sed 's/ $//' >"$CT_WANT_FILE"
+}
+
+# ---------------------------------------------------------------------------
+# Processes
+
+# Echo the live pid, or fail and drop the file if it is stale.
+live_pid() {
+  local pid
+  [ -r "$CT_PIDFILE" ] || return 1
+  pid=$(cat "$CT_PIDFILE" 2>/dev/null)
+  case "$pid" in
+    '' | *[!0-9]*) rm -f "$CT_PIDFILE"; return 1 ;;
+  esac
+  kill -0 "$pid" 2>/dev/null || { rm -f "$CT_PIDFILE"; return 1; }
+  printf '%s' "$pid"
+}
+
+# The tunnel the old version of this script started: one autossh, a fixed set.
+is_legacy() {
+  ps -o command= -p "$1" 2>/dev/null | grep -q autossh
+}
+
+# The groups forwarded right now (by intent), whichever version runs.
+current_groups() {
+  local pid
+  pid=$(live_pid) || return 0
+  if is_legacy "$pid"; then
+    minus "$(all_groups)" "$(cat "$CT_LEGACY_EXCLUDE" 2>/dev/null)"
+  else
+    read_wanted | tr ' ' '\n'
+  fi
+}
+
+# Talk to the master over its control socket. -O commands never read stdin,
+# but the callers loop over `read`, so keep ssh's hands off it regardless.
+mux() {
+  ssh -S "$CT_SOCK" -o ControlMaster=no "$@" "$CT_HOST" </dev/null >/dev/null 2>&1
+}
+
+connected() {
+  [ -S "$CT_SOCK" ] && mux -O check
+}
+
+# Wait up to 20s for the master to be up. $1 is the supervisor, which retries
+# on its own, so giving up here only means "not yet".
+wait_connected() {
+  local i
+  for i in $(seq 1 100); do
+    connected && return 0
+    kill -0 "$1" 2>/dev/null || return 1
+    sleep 0.2
+  done
+  return 1
+}
+
+# Stop a supervisor (or a legacy autossh) and the ssh under it, and wait until
+# the ports are released so a new master can bind them straight away.
+kill_tree() {
+  local pid=$1 kids k i
+  kids=$(pgrep -P "$pid" 2>/dev/null)
+  kill "$pid" 2>/dev/null
+  for i in $(seq 1 30); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
+  for k in $kids; do
+    kill "$k" 2>/dev/null
+  done
+  for i in $(seq 1 30); do
+    local alive=''
+    for k in $kids; do
+      kill -0 "$k" 2>/dev/null && alive=1
+    done
+    [ -z "$alive" ] && break
+    sleep 0.1
+  done
+  rm -f "$CT_PIDFILE"
+}
+
+# Every ct that changes state takes this lock, so two of them racing cannot
+# both decide that nothing runs and start two tunnels.
+take_lock() {
+  local i holder
+  mkdir -p "$CT_STATE_DIR"
+  for i in $(seq 1 150); do
+    if mkdir "$CT_LOCK" 2>/dev/null; then
+      printf '%s' "$$" >"$CT_LOCK/pid"
+      trap 'rm -rf "$CT_LOCK"' EXIT
+      return 0
+    fi
+    holder=$(cat "$CT_LOCK/pid" 2>/dev/null)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$CT_LOCK"
+      continue
+    fi
+    sleep 0.2
+  done
+  die "another ct has been busy for 30s (lock: $CT_LOCK)"
+}
+
+# ---------------------------------------------------------------------------
+# Ports
+
+# The ports the supervisor's ssh is listening on, one per line. Asking the
+# process rather than probing with nc matters: nc succeeds if *anyone* holds the
+# port, so something else squatting on 3000 would pass for our forward working.
+#
+# IPv4 only by default, on purpose. ssh binds each address family separately, and
+# when it loses the race for 127.0.0.1 it still happily binds [::1] and carries
+# on, so a conflict shows up as a forward that works over IPv6 and silently fails
+# over IPv4. Counting the IPv4 bind is what catches that. With $2=any, [::1]
+# counts too, which is what deciding whether to cancel a forward needs.
+listening_ports_of() {
+  local fam=${2:-v4} child
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    lsof -nP -a -p "$child" -iTCP -sTCP:LISTEN 2>/dev/null
+  done | awk -v fam="$fam" '$1 != "COMMAND" {
+      node = $(NF-1)
+      if (fam == "any" || node ~ /^127\.0\.0\.1:/ || node ~ /^0\.0\.0\.0:/) {
+        sub(/^.*:/, "", node)
+        print node
+      }
+    }' | sort -u
+}
+
+# "Address already in use" with no culprit is the least useful error there is, so
+# name whatever is squatting on each port. $1 is our supervisor: its own ssh is
+# skipped, since it showing up just means it won the IPv6 half of a lost race.
+report_holders() {
+  local ours=$1
+  shift
+  local port mine
+  mine=" $ours $(pgrep -P "$ours" 2>/dev/null | tr '\n' ' ') "
+  for port in "$@"; do
+    lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null |
+      awk -v p="$port" -v mine="$mine" '
+        NR > 1 && !seen[$2]++ {
+          if (index(mine, " " $2 " ") == 0)
+            printf "ct:   %-6s held by %s (pid %s)\n", p, $1, $2
+        }'
+  done
+}
+
+# Make the master's forwards match the wanted file. Safe to run any number of
+# times, from ct and from the supervisor at once: it only forwards what is not
+# listening and only cancels what is not wanted, and ssh ignores a repeated
+# forward. A forward that only got [::1] is cancelled and retried, which is how a
+# port that was busy comes up once its holder is gone.
+reconcile() {
+  local pid=$1 want v4 any name spec port
+  want=" $(read_wanted) "
+  v4=" $(listening_ports_of "$pid" | tr '\n' ' ') "
+  any=" $(listening_ports_of "$pid" any | tr '\n' ' ') "
+  for name in $(all_groups); do
+    while IFS= read -r spec; do
+      port=${spec%%:*}
+      case "$want" in
+        *" $name "*)
+          case "$v4" in *" $port "*) continue ;; esac
+          case "$any" in *" $port "*) mux -O cancel -L "$spec" ;; esac
+          mux -O forward -L "$spec"
+          ;;
+        *)
+          case "$any" in *" $port "*) mux -O cancel -L "$spec" ;; esac
+          ;;
+      esac
+    done < <(group_forwards "$name")
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Supervisor: keeps one master connection alive and re-forwards after a drop.
+
+cmd_supervise() {
+  local sshpid='' napid=''
+  trap 'kill $sshpid $napid 2>/dev/null; rm -f "$CT_SOCK"; log "supervisor stopped"; exit 0' TERM INT
+  log "supervisor started (pid $$) -> $CT_HOST"
+  while :; do
+    rm -f "$CT_SOCK"
+    ssh -N -o ControlMaster=yes -o ControlPersist=no -S "$CT_SOCK" \
+      -o BatchMode=yes -o ExitOnForwardFailure=no \
+      -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+      "$CT_HOST" </dev/null &
+    sshpid=$!
+    if wait_connected "$sshpid"; then
+      log "connected (ssh pid $sshpid), forwarding: $(read_wanted)"
+      reconcile "$$"
+    fi
+    wait "$sshpid"
+    log "ssh exited ($?), reconnecting in 5s"
+    sleep 5 &
+    napid=$!
+    wait "$napid"
+  done
+}
+
+# Start the supervisor unless it already runs. Replaces a legacy autossh tunnel.
+ensure_running() {
+  local pid
+  if pid=$(live_pid); then
+    if ! is_legacy "$pid"; then
+      wait_connected "$pid"
+      return
+    fi
+    printf 'ct: replacing the old autossh tunnel (pid %s)\n' "$pid"
+    kill_tree "$pid"
+  fi
+  rm -f "$CT_LEGACY_EXCLUDE"
+
+  # A master orphaned by a supervisor that was kill -9'd would still hold the
+  # ports; close it before a new one tries to bind them.
+  connected && mux -O exit
+  rm -f "$CT_SOCK"
+
+  # Keep the log from growing forever across reconnect loops.
+  if [ -f "$CT_LOG" ] && [ "$(wc -c <"$CT_LOG")" -gt 1000000 ]; then
+    : >"$CT_LOG"
+  fi
+
+  nohup "$0" __supervise </dev/null >>"$CT_LOG" 2>&1 &
+  pid=$!
+  disown "$pid" 2>/dev/null
+  printf '%s' "$pid" >"$CT_PIDFILE"
+  wait_connected "$pid"
+}
+
+# Make the tunnel forward exactly the groups in $1, then report what changed and
+# anything that did not come up. Must run under the lock.
+apply() {
+  local want=$1 before=$2 pid
+  write_wanted $want
+
+  if ! ensure_running; then
+    printf 'ct: not connected to %s yet; it keeps retrying in the background\n' "$CT_HOST" >&2
+    printf 'ct: the groups come up once it connects (ct status, ct stop, log: %s)\n' "$CT_LOG" >&2
+    exit 1
+  fi
+  pid=$(live_pid) || die "the supervisor died right after starting, see $CT_LOG"
+  reconcile "$pid"
+
+  local added removed
+  added=$(minus "$want" "$before" | tr '\n' ' ')
+  removed=$(minus "$before" "$want" | tr '\n' ' ')
+  [ -n "$added" ] && printf 'ct: + %s\n' "${added% }"
+  [ -n "$removed" ] && printf 'ct: - %s\n' "${removed% }"
+
+  local held name spec port total=0 groups=0 missing=''
+  held=" $(listening_ports_of "$pid" | tr '\n' ' ') "
+  for name in $want; do
+    groups=$((groups + 1))
+    while IFS= read -r spec; do
+      port=${spec%%:*}
+      total=$((total + 1))
+      case "$held" in *" $port "*) ;; *) missing="$missing $name:$port" ;; esac
+    done < <(group_forwards "$name")
+  done
+
+  local off
+  off=$(minus "$(all_groups)" "$want" | tr '\n' ' ')
+  printf 'ct: %s groups, %s ports -> %s' "$groups" "$total" "$CT_HOST"
+  if [ -z "$off" ]; then
+    printf ' (all)\n'
+  else
+    printf ' (off: %s)\n' "${off% }"
+  fi
+
+  if [ -n "$missing" ]; then
+    printf 'ct: these ports did not come up:%s\n' "$missing" >&2
+    report_holders "$pid" $(printf '%s' "$missing" | tr ' ' '\n' | cut -s -d: -f2) >&2
+    printf 'ct: free them and run `ct start` again to retry\n' >&2
+    exit 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Commands
+
+cmd_start() {
+  local exclude='' args=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -x)
+        [ $# -ge 2 ] || die "-x needs a comma separated list of groups"
+        exclude=$2
+        shift 2
+        ;;
+      -x*) exclude=${1#-x}; shift ;;
+      -h | --help) usage; return 0 ;;
+      -*) die "unknown option: $1 (try 'ct help')" ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  if [ -n "$exclude" ] && [ ${#args[@]} -gt 0 ]; then
+    die "give either groups or -x, not both"
+  fi
+
+  local names='' want before
+  if [ -n "$exclude" ]; then
+    names=$(parse_groups "$exclude") || exit 1
+  elif [ ${#args[@]} -gt 0 ]; then
+    names=$(parse_groups "${args[@]}") || exit 1
+  fi
+
+  take_lock
+  before=$(current_groups)
+  if [ -n "$exclude" ]; then
+    want=$(minus "$(all_groups)" "$names")
+  elif [ -n "$names" ]; then
+    want=$(ordered $before $names)
+  else
+    want=$(all_groups)
+  fi
+  [ -n "$want" ] || die "nothing left to forward"
+  apply "$want" "$before"
+}
+
+cmd_only() {
+  case "${1:-}" in -h | --help) usage; return 0 ;; esac
+  [ $# -gt 0 ] || die "only needs at least one group"
+  local names before
+  names=$(parse_groups "$@") || exit 1
+  take_lock
+  before=$(current_groups)
+  apply "$(ordered $names)" "$before"
+}
+
+stop_all() {
+  local pid
+  if ! pid=$(live_pid); then
+    printf 'ct: not running\n'
+    return 0
+  fi
+  kill_tree "$pid"
+  connected && mux -O exit
+  rm -f "$CT_SOCK" "$CT_LEGACY_EXCLUDE"
+  printf 'ct: stopped (was pid %s)\n' "$pid"
+}
+
+cmd_stop() {
+  case "${1:-}" in -h | --help) usage; return 0 ;; esac
+  local names='' before want
+  [ $# -gt 0 ] && { names=$(parse_groups "$@") || exit 1; }
+
+  take_lock
+  if [ -z "$names" ]; then
+    stop_all
+    return
+  fi
+  if ! live_pid >/dev/null; then
+    printf 'ct: not running\n'
+    return 0
+  fi
+  before=$(current_groups)
+  local already
+  already=$(minus "$names" "$before" | tr '\n' ' ')
+  [ -n "$already" ] && printf 'ct: already off: %s\n' "${already% }"
+  want=$(minus "$before" "$names")
+  if [ -z "$want" ]; then
+    stop_all
+    return
+  fi
+  apply "$want" "$before"
+}
+
+cmd_restart() {
+  take_lock
+  local pid want
+  want=$(current_groups)
+  [ -n "$want" ] || want=$(read_wanted | tr ' ' '\n')
+  [ -n "$want" ] || want=$(all_groups)
+  if pid=$(live_pid); then
+    kill_tree "$pid"
+    printf 'ct: stopped (was pid %s)\n' "$pid"
+  fi
+  apply "$want" "$want"
+}
+
+cmd_status() {
+  local pid
+  if ! pid=$(live_pid); then
+    printf 'ct: not running\n'
+    return 1
+  fi
+
+  if is_legacy "$pid"; then
+    printf 'ct: the old autossh tunnel runs (pid %s) -> %s\n' "$pid" "$CT_HOST"
+    printf 'ct: `ct restart` switches to the new one and keeps the same groups\n'
+  elif connected; then
+    printf 'ct: running (pid %s) -> %s\n' "$pid" "$CT_HOST"
+  else
+    printf 'ct: running (pid %s) -> %s, NOT CONNECTED, retrying (log: %s)\n' \
+      "$pid" "$CT_HOST" "$CT_LOG"
+  fi
+
+  local want held name spec port up n state missing='' on=0 off=0 bad=0
+  want=" $(current_groups | tr '\n' ' ') "
+  held=" $(listening_ports_of "$pid" | tr '\n' ' ') "
+  for name in $(all_groups); do
+    case "$want" in
+      *" $name "*)
+        up=0 n=0
+        while IFS= read -r spec; do
+          port=${spec%%:*}
+          n=$((n + 1))
+          case "$held" in
+            *" $port "*) up=$((up + 1)) ;;
+            *) missing="$missing $port" ;;
+          esac
+        done < <(group_forwards "$name")
+        if [ "$up" -eq "$n" ]; then
+          state=on on=$((on + 1))
+        elif [ "$up" -eq 0 ]; then
+          state=DOWN bad=$((bad + 1))
+        else
+          state=PART bad=$((bad + 1))
+        fi
+        ;;
+      *) state=off off=$((off + 1)) ;;
+    esac
+    printf '  %-5s %-18s %s\n' "$state" "$name" "$(group_ports_label "$name")"
+  done
+
+  printf 'ct: %s on, %s off' "$on" "$off"
+  [ "$bad" -gt 0 ] && printf ', %s not listening' "$bad"
+  printf '\n'
+  if [ -n "$missing" ]; then
+    report_holders "$pid" $missing
+    printf 'ct: `ct start` retries what is not listening\n'
+  fi
+}
+
+cmd_groups() {
+  local name
+  for name in $(all_groups); do
+    printf '%-18s %s\n' "$name" "$(group_ports_label "$name")"
+  done
+}
+
+case "${1:-help}" in
+  start) shift; cmd_start "$@" ;;
+  only) shift; cmd_only "$@" ;;
+  stop) shift; cmd_stop "$@" ;;
+  restart) shift; cmd_restart "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  groups) shift; cmd_groups "$@" ;;
+  __supervise) cmd_supervise ;;
+  help | -h | --help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac

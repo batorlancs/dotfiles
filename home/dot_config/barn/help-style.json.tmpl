@@ -1,0 +1,26 @@
+{
+  "document": { "block_prefix": "\n", "block_suffix": "\n", "color": "{{ .colors.text }}", "margin": 2 },
+  "paragraph": {},
+  "heading": { "block_suffix": "\n", "color": "{{ .colors.blue }}", "bold": true },
+  "h1": { "prefix": " ", "suffix": " ", "color": "{{ .colors.bg0 }}", "background_color": "{{ .colors.blue }}", "bold": true },
+  "h2": { "upper": true },
+  "strong": { "bold": true, "color": "{{ .colors.orange }}" },
+  "emph": { "italic": true, "color": "{{ .colors.muted }}" },
+  "list": { "level_indent": 2 },
+  "item": { "block_prefix": "• " },
+  "block_quote": { "indent": 1, "indent_token": "┃ ", "color": "{{ .colors.subtext }}" },
+  "code": { "color": "{{ .colors.yellow }}" },
+  "code_block": {
+    "margin": 2,
+    "chroma": {
+      "text": { "color": "{{ .colors.yellow }}" },
+      "name_builtin": { "color": "{{ .colors.yellow }}" },
+      "keyword": { "color": "{{ .colors.yellow }}" },
+      "literal_number": { "color": "{{ .colors.yellow }}" },
+      "operator": { "color": "{{ .colors.subtext }}" },
+      "punctuation": { "color": "{{ .colors.subtext }}" },
+      "comment": { "color": "{{ .colors.muted }}" }
+    }
+  },
+  "table": { "center_separator": "─", "column_separator": " ", "row_separator": "─" }
+}

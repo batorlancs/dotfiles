@@ -1,0 +1,34 @@
+# Values that do not belong in a public repository. Copy this file to
+# private.toml beside it (git ignores that one) and fill in the real ones.
+# chezmoi reads both, private.toml last, so without it the placeholders here
+# are used and every template still renders.
+
+[private.turul]
+ssh = "me@100.64.0.1"        # WSL, over Tailscale
+windows = "me@100.64.0.1:2222"  # Windows' own ssh server
+ip = "100.64.0.1"
+mac = "00:00:00:00:00:00"    # its network card, for waking it
+lan = "192.168.0.2"
+leave_alone = "`other-project`, `media`"      # folders there an agent must not change
+containers = "databases, a media server"     # containers there that are not an agent's
+
+[private.puli]
+ssh = "me@100.64.0.2"
+mac = "00:00:00:00:00:00"
+lan = "192.168.0.3"
+
+[private.work]
+gitlab_host = "gitlab.example.com"
+gitlab_project = "group/project"
+jira_host = "jira.example.com"
+ji_dir = "code/jira-cli-bridge"  # checkout of the ji CLI, under $HOME
+repo = "acme-frontend"     # the work repository, in ~/code/<short>/<repo>
+short = "acme"             # its short name: Rex session, folder on turul
+ticket_prefix = "ABC"      # Jira project key
+version_prefix = "v"       # how the team's fix versions start
+gpu_note = "check which torch build its environment has."
+# What `ct` forwards: "name|port[,port...]", a port may be "local:host:remote".
+ct_groups = [
+  "frontend|3000",
+  "database|5432",
+]

@@ -1,0 +1,198 @@
+/// The part of barn that runs on the other computer (Linux or WSL). It is Python, because every
+/// one of them has it: it goes over ssh each time, so nothing has to be installed there.
+/// `status` prints JSON, `sleep` puts it (under WSL, Windows) to sleep, `ready` fails when it may
+/// not do that, `watch` sleeps after 5 idle minutes, `off` and `restart` do that to it, `doctor`
+/// prints what only that side sees.
+namespace barn
+
+pub const AGENT: str = r##"
+import json, os, subprocess, sys, time
+PS = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+WSL = os.path.exists(PS)
+UNIT = "barn-sleep"
+# Programs that wait for a person, not work that sleep would interrupt.
+IDLE = {"sh", "bash", "zsh", "fish", "login", "tmux", "tmux: server", "rex", "init",
+        "nvim", "vim", "less", "man", "htop", "btop", "top", "watch", "lazygit", "fzf",
+        "ssh", "sftp-server", "agetty"}
+
+def out(*cmd, timeout=15):
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL, timeout=timeout,
+                           cwd="/mnt/c" if os.path.isdir("/mnt/c") else "/")
+        return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+def powershell(code):
+    return out(PS, "-NoProfile", "-Command", code, timeout=25)
+
+def jobs():
+    """Commands running in a terminal, in tmux or through a plain ssh command."""
+    procs = {}
+    for line in (out("ps", "-eo", "pid=,ppid=,tty=,comm:32=,args=") or "").splitlines():
+        pid, ppid, tty, rest = line.split(None, 3)
+        procs[int(pid)] = (int(ppid), tty, rest[:32].strip(), rest[32:].strip())
+    mine, pid = set(), os.getpid()
+    while pid in procs:
+        mine.add(pid)
+        pid = procs[pid][0]
+    def over_ssh(pid):
+        while pid in procs:
+            if procs[pid][3].endswith("@notty"):
+                return pid not in mine
+            pid = procs[pid][0]
+        return False
+    found = []
+    for pid, (ppid, tty, comm, args) in procs.items():
+        if pid in mine or ppid in mine or comm in IDLE or comm.startswith("sshd"):
+            continue
+        if args == "sleep infinity":
+            continue
+        if not (tty.startswith("pts/") or over_ssh(pid)):
+            continue
+        # Only the top of a job, not the workers it started.
+        if ppid in procs and procs[ppid][2] not in IDLE and not procs[ppid][2].startswith("sshd"):
+            continue
+        found.append(args[:100])
+    return found
+
+def gpu():
+    for exe in ("/usr/lib/wsl/lib/nvidia-smi", "/usr/bin/nvidia-smi"):
+        line = os.path.exists(exe) and out(
+            exe, "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+            "--format=csv,noheader,nounits")
+        if line:
+            name, use, used, total = [x.strip() for x in line.splitlines()[0].split(",")]
+            return {"name": name, "use": int(use), "used": int(used), "total": int(total)}
+    return None
+
+def status():
+    mem = dict(l.split(":", 1) for l in open("/proc/meminfo"))
+    kb = lambda k: int(mem[k].split()[0]) * 1024
+    disk = os.statvfs("/")
+    names = out("docker", "ps", "--format", "{{.Names}}", timeout=5)
+    return {
+        "uptime": float(open("/proc/uptime").read().split()[0]),
+        "load": os.getloadavg()[0], "cpus": os.cpu_count(),
+        "mem_used": kb("MemTotal") - kb("MemAvailable"), "mem_total": kb("MemTotal"),
+        "disk_free": disk.f_bavail * disk.f_frsize, "disk_total": disk.f_blocks * disk.f_frsize,
+        "gpu": gpu(), "jobs": jobs(),
+        "containers": None if names is None else names.split(),
+        "when_done": out("systemctl", "--user", "is-active", UNIT) == "active",
+    }
+
+def busy(s):
+    why = list(s["jobs"])
+    if s["gpu"] and s["gpu"]["use"] >= 10:
+        why.append("GPU at %d%%" % s["gpu"]["use"])
+    if s["load"] >= 2:
+        why.append("CPU load %.1f" % s["load"])
+    return why
+
+def can(what):
+    text = out("busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+               "org.freedesktop.login1.Manager", "Can" + what) or ""
+    return text.partition(" ")[2].strip('"') or "unknown"
+
+def can_suspend():
+    return can("Suspend")
+
+def ready():
+    if not WSL and can_suspend() != "yes":
+        sys.exit("it may not suspend over ssh (logind says: %s); "
+                 "run ~/.config/barn/linux-setup.sh on it" % can_suspend())
+
+def sleep():
+    ready()
+    if not WSL:
+        # Also 3 seconds later, for the same reason as below.
+        if out("systemd-run", "--user", "--quiet", "--collect",
+               "sh", "-c", "sleep 3; systemctl suspend") is None:
+            sys.exit("systemd did not accept the sleep command")
+        return
+    # Windows sleeps 3 seconds later, so that the ssh connection can end first.
+    if powershell("Start-Process powershell -WindowStyle Hidden -ArgumentList "
+                  "'-NoProfile -Command Start-Sleep 3; Add-Type -AssemblyName System.Windows.Forms; "
+                  "[System.Windows.Forms.Application]::SetSuspendState(0,0,0)'") is None:
+        sys.exit("Windows did not accept the sleep command")
+
+def power(what):
+    """off or restart, 3 seconds later, so that the ssh connection can end first."""
+    if WSL:
+        # Not forced: a program with unsaved work holds Windows up, and it stays on.
+        if powershell("Start-Process powershell -WindowStyle Hidden -ArgumentList "
+                      "'-NoProfile -Command Start-Sleep 3; shutdown.exe /%s /t 0'"
+                      % ("s" if what == "off" else "r")) is None:
+            sys.exit("Windows did not accept the command")
+        return
+    ask = "PowerOff" if what == "off" else "Reboot"
+    if can(ask) != "yes":
+        sys.exit("it may not do that over ssh (logind says: %s); "
+                 "run ~/.config/barn/linux-setup.sh on it" % can(ask))
+    if out("systemd-run", "--user", "--quiet", "--collect", "sh", "-c",
+           "sleep 3; systemctl " + ("poweroff" if what == "off" else "reboot")) is None:
+        sys.exit("systemd did not accept the command")
+
+def watch():
+    idle = 0
+    while idle < 10:
+        time.sleep(30)
+        why = busy(status())
+        idle = 0 if why else idle + 1
+        print("busy: " + "; ".join(why) if why else "idle %d/10" % idle, flush=True)
+    sleep()
+
+def cards():
+    """The network cards: hardware address, addresses, may a magic packet wake it."""
+    found = {}
+    for card in json.loads(out("ip", "-j", "-4", "addr") or "[]"):
+        name = card["ifname"]
+        base = "/sys/class/net/" + name
+        if not os.path.exists(base + "/device"):
+            continue
+        if os.path.exists(base + "/phy80211/name"):
+            phy = open(base + "/phy80211/name").read().strip()
+            armed = "magic packet" in (out("iw", "phy", phy, "wowlan", "show") or "")
+        else:
+            wakeup = base + "/device/power/wakeup"
+            armed = os.path.exists(wakeup) and open(wakeup).read().strip() == "enabled"
+        found[name] = {"mac": open(base + "/address").read().strip(), "armed": armed,
+                       "lan": [a["local"] for a in card["addr_info"]]}
+    return found
+
+def doctor():
+    if not WSL:
+        return {"suspend": can_suspend(), "off": can("PowerOff"), "restart": can("Reboot"),
+                "cards": cards()}
+    code = """
+$t = Get-ScheduledTask -TaskName 'WSL SSH Proxy' -ErrorAction SilentlyContinue
+$a = Get-NetAdapter -Name 'Wi-Fi' -ErrorAction SilentlyContinue
+@{ task = [string]$t.State
+   script = [bool](Select-String -Quiet -SimpleMatch 'sleep infinity' "$env:USERPROFILE\\update-wsl-proxy.ps1")
+   proxy = [string](netsh interface portproxy show v4tov4 | Select-String '\\s22\\s')
+   armed = @(powercfg /devicequery wake_armed)
+   mac = [string]$a.MacAddress
+   lan = @((Get-NetIPAddress -InterfaceAlias 'Wi-Fi' -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress)
+} | ConvertTo-Json -Compress"""
+    win = powershell(code)
+    return {"keepalive": out("pgrep", "-xf", "sleep infinity") is not None,
+            "ip": (out("hostname", "-I") or "").split(),
+            "windows": json.loads(win) if win else None}
+
+what = sys.argv[1]
+if what == "status":
+    s = status()
+    s["busy"] = busy(s)
+    print(json.dumps(s))
+elif what == "doctor":
+    print(json.dumps(doctor()))
+elif what == "ready":
+    ready()
+elif what == "sleep":
+    sleep()
+elif what == "watch":
+    watch()
+elif what in ("off", "restart"):
+    power(what)
+"##

@@ -1,0 +1,31 @@
+# Kanagawa Dragon for Rex, in Ghostty's theme format (the one Rex imports):
+# Ghostty's bundled Kanagawa Dragon theme with the shared palette's
+# foreground and ANSI 1-6 over it, all from .chezmoidata/colors.toml. The
+# background is bg_term, between bg1 and bg_popup: Neovim's own background is
+# transparent, so this is the colour behind the code, and its floats, pickers
+# and menus (bg_popup) have to be lighter than it to stand out.
+# Rex stores a copy when it imports the file, so a change here only shows after
+# an import: the 30-theme-reload script does that whenever the palette
+# changes.
+palette = 0={{ .colors.bg0 }}
+palette = 1={{ .colors.red }}
+palette = 2={{ .colors.green }}
+palette = 3={{ .colors.yellow }}
+palette = 4={{ .colors.blue }}
+palette = 5={{ .colors.pink }}
+palette = 6={{ .colors.aqua }}
+palette = 7={{ .colors.gold }}
+palette = 8={{ .colors.subtext }}
+palette = 9={{ .colors.bright_red }}
+palette = 10={{ .colors.bright_green }}
+palette = 11={{ .colors.bright_yellow }}
+palette = 12={{ .colors.bright_blue }}
+palette = 13={{ .colors.bright_violet }}
+palette = 14={{ .colors.bright_aqua }}
+palette = 15={{ .colors.text }}
+background = {{ .colors.bg_term }}
+foreground = {{ .colors.text }}
+cursor-color = {{ .colors.gold }}
+cursor-text = {{ .colors.bg_term }}
+selection-background = {{ .colors.text }}
+selection-foreground = {{ .colors.bg_term }}

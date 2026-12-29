@@ -1,0 +1,22 @@
+-- yazi.nvim: yazi file manager in a float.  <leader>e / <leader>E / <leader>fe
+
+-- Disable netrw entirely (https://github.com/mikavilpas/yazi.nvim/issues/802)
+vim.g.loaded_netrwPlugin = 1
+
+vim.pack.add {
+  'https://github.com/nvim-lua/plenary.nvim',
+  { src = 'https://github.com/mikavilpas/yazi.nvim', version = vim.version.range '*' },
+}
+
+---@type YaziConfig | {}
+require('yazi').setup {
+  open_for_directories = false, -- oil.nvim handles directories
+  keymaps = {
+    show_help = '<f1>',
+  },
+}
+
+local map = vim.keymap.set
+map({ 'n', 'v' }, '<leader>e', '<cmd>Yazi<cr>', { desc = 'Open yazi at the current file' })
+map('n', '<leader>E', '<cmd>Yazi cwd<cr>', { desc = "Open yazi in nvim's working directory" })
+map('n', '<leader>fe', '<cmd>Yazi toggle<cr>', { desc = 'Resume the last yazi session' })

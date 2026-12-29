@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+"""spaceman-fullscreen <workspace>...
+
+Makes Spaceman's Fullscreen Layout (every window of the workspace full page,
+one in front) the default on the workspaces named. Spaceman has no setting for
+it: the mode is a toggle on the workspace in front, and Spaceman drops it when
+the workspace's last window closes. So this watches Spaceman's state file and
+sends the toggle once each time such a workspace has windows again and is in
+front. Turning the mode off by hand holds until the workspace is empty again.
+"""
+
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+
+SUPPORT = os.path.expanduser("~/Library/Application Support/Spaceman")
+STATE = os.path.join(SUPPORT, "workspace-state.json")
+SPACEMAN = next(
+    (
+        path
+        for path in (
+            "/opt/homebrew/bin/spaceman",
+            "/Applications/Spaceman.app/Contents/MacOS/spaceman",
+        )
+        if os.access(path, os.X_OK)
+    ),
+    "spaceman",
+)
+RETRY = 0.2  # seconds before a due toggle that could not be sent is tried again,
+MAX_RETRY = 2.0  # growing with every try up to this
+COOLDOWN = 1.0  # seconds Spaceman gets to save a toggle before another is sent
+ATTEMPTS = 5  # toggles per filling of a workspace, in case one does not take
+VNODE_CHANGES = (
+    select.KQ_NOTE_WRITE
+    | select.KQ_NOTE_EXTEND
+    | select.KQ_NOTE_DELETE
+    | select.KQ_NOTE_RENAME
+    | select.KQ_NOTE_ATTRIB
+)
+
+
+def log(message):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), message, flush=True)
+
+
+def read_state():
+    try:
+        with open(STATE) as file:
+            return json.load(file)
+    except (OSError, ValueError):
+        return None
+
+
+def ctl(*args):
+    try:
+        result = subprocess.run(
+            [SPACEMAN, "ctl", *args], capture_output=True, text=True, timeout=5
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def can_toggle(workspace):
+    """The toggle acts on the workspace of the focused window, so it is sent
+    only when Spaceman shows this workspace without the mode and the focused
+    window is on it."""
+    try:
+        debug = json.loads(ctl("debug") or "")
+    except ValueError:
+        return False
+    shown = [d for d in debug.get("displays", []) if d.get("workspace") == workspace]
+    if not shown or shown[0].get("fullscreen_layout"):
+        return False
+    focused = debug.get("focused")
+    return focused is not None and any(
+        window.get("workspace") == workspace and window.get("window") == focused
+        for window in debug.get("tiles", []) + debug.get("floating", [])
+    )
+
+
+class Workspace:
+    def __init__(self, number):
+        self.number = number
+        self.due = True  # the mode has not been on since the workspace was empty
+        self.attempts = 0
+        self.sent_at = 0.0
+
+    def check(self, state):
+        """Returns True when a toggle is due and has to be tried again."""
+        index = self.number - 1
+        slots = state.get("slots") or []
+        modes = state.get("fullscreen_layout") or []
+        if index >= len(slots) or not slots[index]:
+            self.due, self.attempts = True, 0
+            return False
+        if index < len(modes) and modes[index]:
+            self.due = False
+            return False
+        if not self.due or self.attempts >= ATTEMPTS:
+            return False
+        if self.number not in [active[1] for active in state.get("active") or []]:
+            return False
+        if time.monotonic() - self.sent_at < COOLDOWN:
+            return True
+        if can_toggle(self.number) and ctl("fullscreen") is not None:
+            self.attempts += 1
+            self.sent_at = time.monotonic()
+            log(f"workspace {self.number}: Fullscreen Layout turned on")
+        return True
+
+
+def stamp():
+    try:
+        status = os.stat(STATE)
+    except OSError:
+        return None
+    return (status.st_ino, status.st_mtime_ns, status.st_size)
+
+
+def wait_for_change(queue, seen, timeout):
+    """Blocks until the state file or its folder changes, or the timeout."""
+    descriptors = []
+    for path in (SUPPORT, STATE):
+        try:
+            descriptors.append(os.open(path, os.O_RDONLY))
+        except OSError:
+            pass
+    if not descriptors:
+        time.sleep(30)  # Spaceman has never run here
+        return
+    try:
+        for descriptor in descriptors:
+            watch = select.kevent(
+                descriptor,
+                filter=select.KQ_FILTER_VNODE,
+                flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                fflags=VNODE_CHANGES,
+            )
+            queue.control([watch], 0, 0)
+        if stamp() == seen:  # nothing was written before the watch was set
+            queue.control(None, 1, timeout)
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+
+
+def main():
+    try:
+        workspaces = [Workspace(int(argument)) for argument in sys.argv[1:]]
+    except ValueError:
+        workspaces = []
+    if not workspaces or any(not 1 <= w.number <= 10 for w in workspaces):
+        sys.exit("usage: spaceman-fullscreen <workspace 1-10>...")
+
+    queue = select.kqueue()
+    log("watching workspaces " + ", ".join(str(w.number) for w in workspaces))
+    seen = None
+    tries = 0  # checks since the state file last changed, while a toggle is due
+    while True:
+        current = stamp()
+        if current != seen:
+            tries = 0
+        if current is not None and (tries or current != seen):
+            state = read_state()
+            due = state is not None and any([w.check(state) for w in workspaces])
+            tries = tries + 1 if due else 0
+        seen = current
+        # A due toggle waits for the focus to reach the workspace: try again
+        # soon, then every MAX_RETRY seconds while it stays in front unfocused.
+        wait_for_change(queue, seen, min(RETRY * tries, MAX_RETRY) if tries else None)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,270 @@
+/// What is shown while something is waited for, in one place from the first question to the result.
+/// The work runs in a task of its own; this side draws, and takes ctrl-c.
+namespace barn
+
+/// Between two steps of an animation, and how long a wait is before anything is shown for it.
+priv const TICK: u64 = 120_000_000
+priv const DELAY: u64 = 200_000_000
+priv const SPIN: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+priv const ECHO: u64 = 8
+priv const TCSADRAIN: i32 = 1
+
+/// What the wait is shown as: one line with a spinner, a computer's card, or the barn.
+@derive(Copy, Eq)
+pub enum Shape { Spinner, Card { host: u64 }, Barn }
+
+pub struct Outcome { pose: Pose, lines: Vec<str> }
+
+/// What the work tells the drawing side.
+pub struct Wait {
+    label: str
+    pose: Pose
+    /// Pictures between the last pose and this one, still to be shown.
+    moves: Vec<Canvas>
+    /// Since the pose began.
+    tick: u64
+    result: Option<Outcome>
+    found: Vec<Found>
+}
+
+/// What is on the screen now.
+priv struct Screen { height: u64, numbers: Vec<u64>, last: Option<View>, shown: bool }
+
+priv fn Wait.turn(mut w: Wait, h: Host, pose: Pose) {
+    if pose == w.pose { return }
+    w.moves = []
+    if h.frames is .Some(f) {
+        if pose.lit() && w.pose is .Asleep | .Off | .Stirring {
+            let from: u64 = if w.pose == .Stirring { 1 } else { 0 }
+            for i in from..f.waking.len() {
+                w.moves.push(f.waking[i].clone())
+                w.moves.push(f.waking[i].clone())
+            }
+        } else if pose is .Asleep | .Off && w.pose.lit() {
+            for i in 0..f.waking.len() {
+                w.moves.push(f.waking[f.waking.len() - 1 - i].clone())
+                w.moves.push(f.waking[f.waking.len() - 1 - i].clone())
+            }
+        }
+    }
+    w.pose = pose
+    w.tick = 0
+}
+
+/// What is waited for now, and what is known of the computer by now.
+pub fn step(wait: view Mutex<Wait>, h: Host, label: str, pose: Pose) {
+    wait.with { mut w =>
+        w.label = label.clone()
+        w.turn(h, pose)
+    }
+}
+
+/// The result, which takes the animation's place and stays. Without one (an error, a question to
+/// ask) it goes without a trace.
+pub fn done(wait: view Mutex<Wait>, pose: Pose, lines: Vec<str>) {
+    wait.with { mut w => w.result = .Some(Outcome { pose, lines: lines.clone() }) }
+}
+
+priv fn dots(tick: u64) -> str { ".".repeat(tick / 3 % 4) }
+
+priv fn is_night() -> bool needs { std.sys.Clock } {
+    let now = try std.time.local(std.sys.Clock.wall())
+    if now is .Ok(t) { t.time.hour < 7 || t.time.hour >= 19 } else { false }
+}
+
+priv fn Wait.view_now(w: Wait, ctx: Ctx, hosts: Vec<Host>, shape: Shape, known: Vec<bool>, still: bool) -> View needs { std.sys.Clock } {
+    let tick: Option<u64> = if still { .None } else { .Some(w.tick) }
+    match shape {
+        .Spinner => View.none(),
+        .Barn => {
+            // Three dots that come one by one, where the state will be.
+            let found: Vec<Found> = []
+            for f in w.found {
+                let word = if f.pose == .Checking { "${f.word}${pad_end(dots(w.tick), 3)}" } else { f.word.clone() }
+                found.push(Found { word, ..f.clone() })
+            }
+            barn_view(ctx, hosts, found, known, is_night(), tick)
+        }
+        .Card(at) => {
+            let .Some(f) = hosts[at].frames.clone() else { return View.none() }
+            let text: Vec<str> = ["${w.label}${dots(w.tick)}"]
+            if w.result is .Some(r) { text = r.lines.clone() }
+            let instead: Option<Canvas> = if still || w.moves.is_empty() { .None } else { .Some(w.moves[0].clone()) }
+            card_view(ctx, f, known[at], w.pose, text, tick, instead)
+        }
+    }
+}
+
+/// Draws the view over the last one. The old pictures go after the new ones are there, and the
+/// terminal shows it all at once (mode 2026).
+priv fn Screen.replace(mut s: Screen, ctx: Ctx, v: View, move numbers: Vec<u64>) needs { std.sys.Stdio } {
+    let out = "\x1b[?2026h${v.show(ctx, s.height, numbers)}"
+    for n in s.numbers { out.push(drop_picture(n)) }
+    out.push("\x1b[?2026l")
+    put(out)
+    s.height = v.lines.len()
+    s.numbers = move numbers
+    s.last = .Some(v.clone())
+}
+
+priv fn picture_number() -> u64 needs { std.sys.Random } {
+    let b = std.sys.Random.bytes(4) ?? [1, 2, 3, 4]
+    let n = b[0].to_u64() | (b[1].to_u64() << 8) | (b[2].to_u64() << 16) | (b[3].to_u64() << 24)
+    n % 2147483646 + 1
+}
+
+/// Takes what is on the screen away again.
+priv fn Screen.erase(mut s: Screen) needs { std.sys.Stdio } {
+    if s.height > 0 {
+        let out = "\x1b[${s.height}A\r"
+        for n in s.numbers { out.push(drop_picture(n)) }
+        put("$out\x1b[J")
+    } else if s.shown {
+        put("\r\x1b[K")
+    }
+}
+
+/// Runs `body` and shows `label`, or what `step` made of it, until it is done. Nothing is shown for
+/// a wait shorter than DELAY, and where stdout is not a terminal only the result is printed.
+pub fn loading<R: std.Portable>(
+    ctx: Ctx, hosts: Vec<Host>, shape: Shape, label: str, pose: Pose, move found: Vec<Found>,
+    body: (view Mutex<Wait>) -> Result<R, Die> from {},
+) -> R needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Signals, std.sys.Process, std.tasks.Tasks, TermSys
+} fails { Die } {
+    let known: Vec<bool> = []
+    if ctx.cell.is_some() { for h in hosts { known.push(!(recall(ctx, h.name) is .Nothing)) } }
+    let wait = Mutex.new(Wait { label: label.clone(), pose, moves: [], tick: 0, result: .None, found: move found })
+    let screen = Screen { height: 0, numbers: [], last: .None, shown: false }
+    let drawn = ctx.cell.is_some() && shape != .Spinner
+    if drawn {
+        // What does not fit cannot be drawn again in its place.
+        let first = wait.with { mut w => w.view_now(ctx, hosts, shape, known, false) }
+        drawn = first.lines.len() + (if shape == .Barn { 6 } else { 1 }) < ctx.lines
+    }
+    let got: Result<R, Die> = if ctx.out_tty {
+        watch(ctx, hosts, shape, known, drawn, wait, mut screen, body)
+    } else {
+        body(wait)
+    }
+    let w = Mutex.into_inner(move wait)
+    match move got {
+        .Err(e) => {
+            screen.erase()
+            if screen.shown { put("\x1b[?25h") }
+            fail e
+        }
+        .Ok(r) => {
+            finish(ctx, hosts, shape, known, mut w, mut screen)
+            r
+        }
+    }
+}
+
+priv fn draw_once(ctx: Ctx, hosts: Vec<Host>, shape: Shape, known: Vec<bool>, drawn: bool, mut w: Wait, mut s: Screen)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    if !drawn {
+        let room = if ctx.columns > 4 { ctx.columns - 3 } else { 1 }
+        put("\r\x1b[K${ctx.paint(33, SPIN[w.tick % 10])} ${first_chars(w.label, room)}")
+        w.tick += 1
+        return
+    }
+    let v = w.view_now(ctx, hosts, shape, known, false)
+    if w.moves.len() > 0 { let _ = try w.moves.remove(0) }
+    w.tick += 1
+    if s.last is .Some(old) && old == v { return }
+    let numbers: Vec<u64> = []
+    for _ in v.pictures { numbers.push(picture_number()) }
+    s.replace(ctx, v, move numbers)
+}
+
+/// The drawing side, at a terminal.
+priv fn watch<R: std.Portable>(
+    ctx: Ctx, hosts: Vec<Host>, shape: Shape, known: Vec<bool>, drawn: bool, wait: view Mutex<Wait>, mut screen: Screen,
+    body: (view Mutex<Wait>) -> Result<R, Die> from {},
+) -> Result<R, Die> needs {
+    std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Process, std.tasks.Tasks, TermSys
+} {
+    let ended = std.sync.WaitFlag.new()
+    let signals = try std.sys.Signals.open([.Int])
+    let keys: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let quiet = false
+    let got = scope {
+        let task = fork {
+            defer ended.notify_all()
+            body(wait)
+        }
+        let pause = DELAY
+        let over = false
+        while true {
+            over = ended.wait_timeout(pause)
+            // Also after the work has ended: ctrl-c ends its ssh too, and that is not its answer.
+            if signals is .Ok(s) && (std.sys.Signals.try_recv(s) ?? .None).is_some() {
+                screen.erase()
+                if screen.shown { put("\x1b[?25h") }
+                if quiet { let _ = TermSys.tcsetattr(0, TCSADRAIN, keys) }
+                std.sys.Process.exit(130)
+            }
+            if over { break }
+            // The first time only the wait for ctrl-c was that long.
+            if !screen.shown {
+                // A key typed meanwhile would be written into the picture, and Enter would move
+                // it. ctrl-c still works, and the keys still arrive.
+                if ctx.in_tty && TermSys.tcgetpgrp(0) == TermSys.getpgrp() && TermSys.tcgetattr(0, mut keys) == 0 {
+                    quiet = true
+                    let silent = keys
+                    silent[3] = silent[3] & ~ECHO
+                    let _ = TermSys.tcsetattr(0, TCSADRAIN, silent)
+                }
+                screen.shown = true
+                put("\x1b[?25l")
+                pause = TICK
+            }
+            wait.with { mut w => draw_once(ctx, hosts, shape, known, drawn, mut w, mut screen) }
+        }
+        std.tasks.Task.join_ok(move task)
+    }
+    if quiet { let _ = TermSys.tcsetattr(0, TCSADRAIN, keys) }
+    match move signals {
+        .Ok(s) => { let _ = try std.sys.Signals.close(move s) }
+        .Err(_) => {}
+    }
+    std.sync.WaitFlag.close(move ended)
+    got
+}
+
+/// Puts the result where the animation was.
+priv fn finish(ctx: Ctx, hosts: Vec<Host>, shape: Shape, known: Vec<bool>, mut w: Wait, mut screen: Screen)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } {
+    let result: Option<Outcome> = w.result.clone()
+    if screen.height > 0 && (result.is_some() || shape == .Barn) {
+        if result is .Some(r) && shape is .Card(at) { w.turn(hosts[at], r.pose) }
+        while w.moves.len() > 0 {
+            draw_once(ctx, hosts, shape, known, true, mut w, mut screen)
+            std.sys.Clock.sleep(std.time.nanos(TICK))
+        }
+        screen.replace(ctx, w.view_now(ctx, hosts, shape, known, true), [])
+        put("\x1b[?25h")
+        return
+    }
+    screen.erase()
+    if screen.shown { put("\x1b[?25h") }
+    if result is .Some(r) && shape is .Card(at) { card(ctx, hosts[at], r.pose, r.lines) }
+    if shape == .Barn && ctx.cell.is_some() {
+        put(barn_view(ctx, hosts, w.found, known, is_night(), .None).show(ctx, 0, []))
+    }
+}
+
+/// Asks at the terminal. `.None` when there is nobody to ask.
+pub fn ask(ctx: Ctx, question: str, usual: bool) -> Option<bool> needs { std.sys.Stdio } {
+    if !(ctx.in_tty && ctx.out_tty) { return .None }
+    put("$question [${if usual { "Y/n" } else { "y/N" }}] ")
+    let keys = std.bytes.Bytes.new()
+    let n = std.sys.Stdio.read_in(mut keys) ?? 0
+    if n == 0 {
+        put("\n")
+        return .Some(false)
+    }
+    let answer = std.text.lower((keys.to_str() ?? "?").trim())
+    .Some(if answer.is_empty() { usual } else { answer == "y" || answer == "yes" })
+}

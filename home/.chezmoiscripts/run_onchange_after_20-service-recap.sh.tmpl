@@ -1,0 +1,7 @@
+{{- /*
+  `recap serve`: every recap page, on 127.0.0.1:4747, logs in /tmp/recap.log.
+  Its own repository, ~/code/recap. The phone reaches it through
+  `tailscale serve --bg --https=8443 4747`, set once by hand: Tailscale keeps
+  that setting itself.
+*/ -}}
+{{ template "launch-agent.sh" (dict "name" "recap") }}

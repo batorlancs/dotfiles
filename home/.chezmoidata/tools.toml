@@ -1,0 +1,19 @@
+# My programs that have their own repository. `chezmoi apply` clones the ones
+# that are missing and runs their ./run, which builds and installs the command
+# (home/.chezmoiscripts/run_onchange_after_10-tools.sh.tmpl). An installed one
+# is left alone. Where a new command goes is in AGENTS.md.
+
+[[tools]]
+name = "macbar"
+url = "https://github.com/batorlancs/macbar.git"
+dir = "code/macbar"
+
+[[tools]]
+name = "pick"
+url = "https://github.com/batorlancs/pick.git"
+dir = "code/pick"
+
+[[tools]]
+name = "recap"
+url = "https://github.com/batorlancs/recap.git"
+dir = "code/recap"

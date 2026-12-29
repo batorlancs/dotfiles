@@ -1,0 +1,12 @@
+#!/bin/sh
+# Make Chrome build its theme again after the theme changes.
+#
+# Chromium compiles a theme into "Cached Theme.pak" inside the theme's folder
+# and keeps using it, so a changed manifest.json does nothing until it is gone.
+# The hashes below change with the palette and with the manifest template.
+# colors.toml sha256: {{ include ".chezmoidata/colors.toml" | sha256sum }}
+# manifest.json.tmpl sha256: {{ include "dot_config/chrome/theme/manifest.json.tmpl" | sha256sum }}
+set -u
+
+rm -f "$HOME/.config/chrome/theme/Cached Theme.pak"
+printf 'chrome-theme: load ~/.config/chrome/theme again (chrome://extensions, Load unpacked)\n'

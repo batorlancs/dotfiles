@@ -1,0 +1,185 @@
+/// Finding out how a computer is, and saying it.
+namespace barn
+
+/// ssh keeps the first value it is given, so an override goes before these.
+priv const SSH_OPTIONS: [str; 8] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=3", "-o", "ServerAliveCountMax=3"]
+
+/// The words of an ssh command: `before` come first, `after` last.
+pub fn ssh(before: Vec<str>, after: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["ssh"]
+    for a in before { out.push(a.clone()) }
+    for a in SSH_OPTIONS { out.push("$a") }
+    for a in after { out.push(a.clone()) }
+    out
+}
+
+pub fn port_open(ctx: Ctx, h: Host) -> bool needs { Machine } { Machine.answers(h.address, ctx.ssh_port) }
+
+pub fn backup_up(ctx: Ctx, h: Host) -> bool needs { Machine } fails { Die } {
+    if h.backup(ctx)? is .Some(way) { Machine.answers(way.ip, way.port) } else { false }
+}
+
+pub fn ssh_up(at: str) -> bool needs { Machine } {
+    if Machine.run(ssh(["-o", "ConnectTimeout=3"], [at.clone(), "true"]), "", 0) is .Some(r) { r.code == 0 } else { false }
+}
+
+/// Runs AGENT there. `.None` when it could not run.
+pub fn agent(h: Host, at: str, what: str) -> Option<str> needs { Machine } fails { Die } {
+    let .Some(r) = Machine.run(ssh([], [at.clone(), "python3 - $what"]), AGENT, 45) else { return .None }
+    if r.code != 0 && r.code != 255 { fail Die { text: "${h.name}: ${r.err.trim()}" } }
+    if r.code == 0 { .Some(r.out.clone()) } else { .None }
+}
+
+pub struct Gpu { name: str, percent: i64, used: f64, total: f64 }
+
+/// What AGENT's `status` says.
+pub struct Status {
+    uptime: f64
+    load: f64
+    cpus: i64
+    mem_used: f64
+    mem_total: f64
+    disk_free: f64
+    disk_total: f64
+    gpu: Option<Gpu>
+    jobs: Vec<str>
+    /// `.None` when Docker does not run.
+    containers: Option<Vec<str>>
+    when_done: bool
+    busy: Vec<str>
+}
+
+priv fn number(v: std.json.Value, key: str) -> f64 fails { NotFound } {
+    let .Some(x) = v.get_view(key) else { fail NotFound {} }
+    x.as_f64() ?? 0.0
+}
+
+pub fn strings(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(x) && x.as_str() is .Some(s) { out.push(s) }
+        }
+    }
+    out
+}
+
+pub fn flag(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false }
+}
+
+pub fn Status.parse(name: str, text: str) -> Status fails { Die } {
+    try {
+        let v = std.json.Value.parse(text)?
+        let gpu: Option<Gpu> = .None
+        if v.get_view("gpu") is .Some(g) && g.is_object() {
+            let card = if g.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+            gpu = .Some(Gpu { name: card, percent: number(g, "use")?.to_i64(), used: number(g, "used")?, total: number(g, "total")? })
+        }
+        let boxes: Option<Vec<str>> = .None
+        if v.get_view("containers") is .Some(c) && c.is_array() { boxes = .Some(strings(v, "containers")) }
+        Status {
+            uptime: number(v, "uptime")?, load: number(v, "load")?, cpus: number(v, "cpus")?.to_i64(),
+            mem_used: number(v, "mem_used")?, mem_total: number(v, "mem_total")?,
+            disk_free: number(v, "disk_free")?, disk_total: number(v, "disk_total")?,
+            gpu, jobs: strings(v, "jobs"), containers: boxes, when_done: flag(v, "when_done"), busy: strings(v, "busy"),
+        }
+    } catch {
+        std.json.Bad { .. } => fail Die { text: "$name gave an answer that is not its status" },
+        NotFound { .. } => fail Die { text: "$name gave an answer that is not its status" },
+    }
+}
+
+pub enum State {
+    Awake { s: Status }
+    NoSsh
+    /// Only Windows answers.
+    NoWsl
+    Offline
+    /// It has no ssh address.
+    Unknown
+}
+
+pub fn probe(ctx: Ctx, h: Host) -> State needs { Machine, std.tasks.Tasks } fails { Die } {
+    let .Some(at) = h.ssh.clone() else { return .Unknown }
+    // Both are asked at once, so a computer that is off costs one wait, not two.
+    let (open, windows) = all { port_open(ctx, h), backup_up(ctx, h)? }
+    if !open { return if windows { .NoWsl } else { .Offline } }
+    let .Some(text) = agent(h, at, "status")? else { return .NoSsh }
+    .Awake(Status.parse(h.name, text)?)
+}
+
+/// One of the tailnet's computers.
+pub struct Peer { ip: str, online: bool, seen: str }
+
+/// The tailnet's computers, or none when Tailscale does not answer.
+pub fn tailscale(ctx: Ctx) -> Vec<Peer> needs { Machine } {
+    let out: Vec<Peer> = []
+    let .Some(r) = Machine.run([ctx.tailscale.clone(), "status", "--json"], "", 5) else { return out }
+    let v = std.json.Value.parse(r.out) ?? .Null
+    if v.get_view("Peer") is .Some(.Object { values, .. }) {
+        for i in 0..values.len() {
+            let p = values.get(i)
+            let seen = if p.get_view("LastSeen") is .Some(x) { x.as_str() ?? "" } else { "" }
+            for ip in strings(p, "TailscaleIPs") { out.push(Peer { ip: ip.clone(), online: flag(p, "Online"), seen: seen.clone() }) }
+        }
+    }
+    out
+}
+
+pub fn peer_of(peers: Vec<Peer>, h: Host) -> Option<Peer> {
+    for p in peers { if p.ip == h.address { return .Some(p.clone()) } }
+    .None
+}
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv fn since(at: f64) -> str needs { std.sys.Clock } {
+    let then = try std.time.local(std.time.Timestamp { ns: (at * 1000000000.0).to_i64() })
+    let now = try std.time.local(std.sys.Clock.wall())
+    if then is .Ok(t) && now is .Ok(n) {
+        let day = if t.date == n.date { "" } else { "${t.date.day.to_u64()} ${MONTHS[t.date.month.to_u64() - 1]} " }
+        return "since $day${digits(t.time.hour.to_u64(), 2)}:${digits(t.time.minute.to_u64(), 2)}"
+    }
+    ""
+}
+
+/// The word and the note for one that does not answer, and whether it was turned off from here.
+priv fn offline_note(ctx: Ctx, h: Host, peers: Vec<Peer>) -> Found needs { std.sys.Fs, std.sys.Clock } {
+    let gone = Found { colour: 90, word: "offline", note: "", pose: .Asleep }
+    match recall(ctx, h.name) {
+        .Asleep(at) => return Found { word: "asleep", note: since(at), ..gone },
+        .Off(at) => return Found { word: "off", note: "${since(at)}, turned off from here: its power button turns it on", pose: .Off, ..gone },
+        .WhenDone => return Found { note: "probably asleep: it was told to sleep when done", ..gone },
+        .Nothing => {}
+    }
+    if peer_of(peers, h) is .Some(p) && !p.seen.is_empty() && !p.seen.starts_with("0001") {
+        if (try std.time.parse_rfc3339(p.seen)) is .Ok(t) {
+            let past = (std.sys.Clock.wall().ns - t.ns).to_f64() / 1000000000.0
+            return Found { note: "last seen ${ago(past)} ago", ..gone }
+        }
+    }
+    gone
+}
+
+pub fn summary(ctx: Ctx, h: Host, state: State, peers: Vec<Peer>) -> Found needs { std.sys.Fs, std.sys.Clock } fails { Die } {
+    match state {
+        .Awake(s) => {
+            remember(ctx, h.name, if s.when_done { .WhenDone } else { .Nothing })?
+            let parts: Vec<str> = ["up ${ago(s.uptime)}"]
+            if s.gpu is .Some(g) { parts.push("GPU ${g.percent}%") }
+            parts.push(if s.jobs.len() > 0 { "${s.jobs.len()} running" } else { "nothing running" })
+            if s.when_done { parts.push("will sleep when done") }
+            Found { colour: 32, word: "awake", note: join(parts, "   "), pose: .Awake }
+        }
+        .NoSsh => Found { colour: 33, word: "no ssh", note: "on, but ssh does not answer: barn ${h.name} doctor", pose: .Trouble },
+        .NoWsl => Found { colour: 33, word: "no WSL", note: "Windows is on, but WSL does not answer: barn ${h.name} doctor", pose: .Trouble },
+        .Offline => offline_note(ctx, h, peers),
+        .Unknown => {
+            if peer_of(peers, h) is .Some(p) && p.online {
+                return Found { colour: 32, word: "online", note: "status only", pose: .Awake }
+            }
+            offline_note(ctx, h, peers)
+        }
+    }
+}

@@ -1,0 +1,11 @@
+# fzf defaults (FZF_DEFAULT_OPTS_FILE, exported in ~/.zshrc). One option per
+# line. fzf reads this file every time it starts, so the colours follow a
+# `chezmoi apply` at once, in every shell and popup; an exported
+# FZF_DEFAULT_OPTS would stick at whatever the parent process was started
+# with. Colours come from the shared palette (.chezmoidata/colors.toml):
+# bg:-1 keeps the terminal background, bg2 is the cursor line like Neovim.
+--color=bg+:{{ .colors.bg2 }},bg:-1,spinner:{{ .colors.gold }},hl:{{ .colors.red }}
+--color=fg:{{ .colors.text }},header:{{ .colors.blue }},info:{{ .colors.violet }},pointer:{{ .colors.blue }}
+--color=marker:{{ .colors.blue }},fg+:{{ .colors.text }},prompt:{{ .colors.violet }},hl+:{{ .colors.red }}
+--color=selected-bg:{{ .colors.bg3 }}
+--color=border:{{ .colors.muted }},label:{{ .colors.text }}

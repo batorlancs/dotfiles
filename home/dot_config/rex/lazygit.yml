@@ -1,0 +1,11 @@
+# Extra lazygit config for the Rex lazygit popup (cmd+g, see init.lua), read
+# after the main one (~/Library/Application Support/lazygit/config.yml). q
+# hides the popup instead of quitting, so lazygit keeps running and comes back
+# exactly as it was left; Q (quit without changing directory) quits for good.
+# Text fields still take a typed q: lazygit runs keybindings only outside them.
+customCommands:
+  - key: q
+    context: global
+    description: Hide the popup, lazygit keeps running (Q quits)
+    command: rex do lazygit_hide
+    output: none

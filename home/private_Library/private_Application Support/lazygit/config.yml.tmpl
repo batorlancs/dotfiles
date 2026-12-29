@@ -1,0 +1,49 @@
+# lazygit (~/Library/Application Support/lazygit/config.yml), themed from the
+# shared palette in .chezmoidata/colors.toml. Same pairings as the rest of the
+# setup: bg3 for the selected line and idle borders (Neovim Visual, yazi and
+# float borders), bg2 for the inactive view's selected line (fzf bg+), yellow for search,
+# blue for the focused border, the selected tab and the key hints (fzf pointer).
+# Chips use bg0 text on an accent.
+#
+# Diffs go through delta, which takes its colours and the "Kanagawa Dragon"
+# syntax theme (bat, ~/.config/bat/themes) from the [delta] sections of
+# ~/.gitconfig, so the diff pane follows the palette too.
+#
+# Usually opened in the Rex popup (cmd+g) or as `lg` in a pane. Both are
+# dark, hence --dark for delta.
+git:
+  diffRenderers:
+    - command: delta --dark --paging=never
+gui:
+  scrollHeight: 10
+  nerdFontsVersion: "3" # OpenMono Nerd Condensed, file icons like yazi
+  theme:
+    # Also the colour of the selected tab in a panel's title (Files - Worktrees -
+    # Submodules), which has no setting of its own. The other tabs are in
+    # defaultFgColor, so a gray here makes the selected tab the dimmest one.
+    activeBorderColor:
+      - "{{ .colors.blue }}"
+      - bold
+    inactiveBorderColor:
+      - "{{ .colors.bg3 }}"
+    searchingActiveBorderColor:
+      - "{{ .colors.yellow }}"
+      - bold
+    optionsTextColor:
+      - "{{ .colors.blue }}"
+    selectedLineBgColor:
+      - "{{ .colors.bg3 }}"
+    inactiveViewSelectedLineBgColor:
+      - "{{ .colors.bg2 }}"
+    cherryPickedCommitFgColor:
+      - "{{ .colors.bg0 }}"
+    cherryPickedCommitBgColor:
+      - "{{ .colors.aqua }}"
+    markedBaseCommitFgColor:
+      - "{{ .colors.bg0 }}"
+    markedBaseCommitBgColor:
+      - "{{ .colors.yellow }}"
+    unstagedChangesColor:
+      - "{{ .colors.red }}"
+    defaultFgColor:
+      - "{{ .colors.text }}"

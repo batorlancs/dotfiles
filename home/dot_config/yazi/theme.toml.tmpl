@@ -1,0 +1,107 @@
+# Kanagawa Dragon (rebelot/kanagawa.nvim, theme = 'dragon'). The mocha flavor
+# (flavors/mocha.yazi) is only kept for its icon table; every colour below
+# replaces the flavor's Catppuccin values with the dragon palette.
+[flavor]
+dark = "mocha"
+
+[app]
+overall = { bg = "{{ .colors.bg_popup }}" } # bg_popup, same as the Neovim floats
+
+[mgr]
+cwd = { fg = "{{ .colors.aqua }}" }
+hovered         = { reversed = true }
+preview_hovered = { underline = true }
+find_keyword  = { fg = "{{ .colors.yellow }}", italic = true }
+find_position = { fg = "{{ .colors.pink }}", bg = "reset", italic = true }
+marker_copied   = { fg = "{{ .colors.green }}", bg = "{{ .colors.green }}" }
+marker_cut      = { fg = "{{ .colors.red }}", bg = "{{ .colors.red }}" }
+marker_marked   = { fg = "{{ .colors.aqua }}", bg = "{{ .colors.aqua }}" }
+marker_selected = { fg = "{{ .colors.blue }}", bg = "{{ .colors.blue }}" }
+count_copied   = { fg = "{{ .colors.bg1 }}", bg = "{{ .colors.green }}" }
+count_cut      = { fg = "{{ .colors.bg1 }}", bg = "{{ .colors.red }}" }
+count_selected = { fg = "{{ .colors.bg1 }}", bg = "{{ .colors.blue }}" }
+border_style = { fg = "{{ .colors.bg3 }}" } # bg3, same as the Neovim float borders
+
+[tabs]
+active   = { fg = "{{ .colors.bg1 }}", bg = "{{ .colors.text }}", bold = true }
+inactive = { fg = "{{ .colors.text }}", bg = "{{ .colors.bg3 }}" }
+
+[mode]
+normal_main = { fg = "{{ .colors.bg1 }}", bg = "{{ .colors.blue }}", bold = true }
+normal_alt  = { fg = "{{ .colors.blue }}", bg = "{{ .colors.bg2 }}" }
+select_main = { fg = "{{ .colors.bg1 }}", bg = "{{ .colors.green }}", bold = true }
+select_alt  = { fg = "{{ .colors.green }}", bg = "{{ .colors.bg2 }}" }
+unset_main  = { fg = "{{ .colors.bg1 }}", bg = "{{ .colors.orange }}", bold = true }
+unset_alt   = { fg = "{{ .colors.orange }}", bg = "{{ .colors.bg2 }}" }
+
+[indicator]
+parent  = { bg = "{{ .colors.bg3 }}" }
+current = { bg = "{{ .colors.bg3 }}" }
+
+[status]
+progress_label  = { fg = "{{ .colors.text }}", bold = true }
+progress_normal = { fg = "{{ .colors.green }}", bg = "{{ .colors.bg3 }}" }
+progress_error  = { fg = "{{ .colors.yellow }}", bg = "{{ .colors.red }}" }
+perm_type  = { fg = "{{ .colors.blue }}" }
+perm_read  = { fg = "{{ .colors.yellow }}" }
+perm_write = { fg = "{{ .colors.red }}" }
+perm_exec  = { fg = "{{ .colors.green }}" }
+perm_sep   = { fg = "{{ .colors.gray }}" }
+
+[input]
+border = { fg = "{{ .colors.blue }}" }
+
+[pick]
+border = { fg = "{{ .colors.blue }}" }
+active = { fg = "{{ .colors.pink }}" }
+
+[confirm]
+border = { fg = "{{ .colors.blue }}" }
+title  = { fg = "{{ .colors.blue }}" }
+
+[cmp]
+border = { fg = "{{ .colors.blue }}" }
+
+[tasks]
+border  = { fg = "{{ .colors.blue }}" }
+hovered = { fg = "{{ .colors.pink }}", bold = true }
+
+[which]
+mask            = { bg = "{{ .colors.bg2 }}" }
+cand            = { fg = "{{ .colors.aqua }}" }
+rest            = { fg = "{{ .colors.subtext }}" }
+desc            = { fg = "{{ .colors.pink }}" }
+separator_style = { fg = "{{ .colors.faint }}" }
+
+[help]
+on      = { fg = "{{ .colors.aqua }}" }
+run     = { fg = "{{ .colors.pink }}" }
+desc    = { fg = "{{ .colors.subtext }}" }
+hovered = { bg = "{{ .colors.faint }}", bold = true }
+footer  = { fg = "{{ .colors.text }}", bg = "{{ .colors.bg3 }}" }
+
+[notify]
+title_info  = { fg = "{{ .colors.aqua }}" }
+title_warn  = { fg = "{{ .colors.yellow }}" }
+title_error = { fg = "{{ .colors.red }}" }
+
+[spot]
+border   = { fg = "{{ .colors.blue }}" }
+title    = { fg = "{{ .colors.blue }}" }
+tbl_cell = { fg = "{{ .colors.blue }}", reversed = true }
+tbl_col  = { bold = true }
+
+[filetype]
+rules = [
+	{ mime = "image/*", fg = "{{ .colors.aqua }}" },
+	{ mime = "{audio,video}/*", fg = "{{ .colors.yellow }}" },
+	{ mime = "application/*zip", fg = "{{ .colors.pink }}" },
+	{ mime = "application/x-{tar,bzip*,7z-compressed,xz,rar}", fg = "{{ .colors.pink }}" },
+	{ mime = "application/{pdf,doc,rtf}", fg = "{{ .colors.green }}" },
+	{ mime = "vfs/{absent,stale}", fg = "{{ .colors.bg3 }}" },
+	{ url = "*", is = "orphan", bg = "{{ .colors.red }}" },
+	{ url = "*", is = "exec"  , fg = "{{ .colors.green }}" },
+	{ url = "*", is = "dummy", bg = "{{ .colors.red }}" },
+	{ url = "*/", is = "dummy", bg = "{{ .colors.red }}" },
+	{ url = "*/", fg = "{{ .colors.blue }}" },
+]

@@ -1,0 +1,46 @@
+#!/bin/sh
+# Claude Code writes ~/.claude-personal/settings.json itself (model, plugins,
+# auto mode), so the file is not tracked whole. chezmoi gives this script the
+# current file and takes what it prints as the new one: only `permissions` is
+# set from here, the rest stays as Claude Code left it.
+#
+# Change a rule here, not in the file: `chezmoi apply` puts back what is below,
+# and `chezmoi re-add` cannot write to a script. The deny rules keep Claude
+# from going around `ji` to reach Jira.
+set -eu
+
+current=$(cat)
+[ -n "$current" ] || current='{}'
+
+permissions=$(cat <<'JSON'
+{
+  "allow": [
+    "Bash(ji list *)",
+    "Bash(ji search *)",
+    "Bash(ji show *)",
+    "Bash(ji history *)",
+    "Bash(ji team *)",
+    "Bash(ji epics *)",
+    "Bash(ji statuses *)",
+    "Bash(ji users *)",
+    "Bash(ji whoami *)",
+    "Bash(ji guide *)",
+    "Bash(ssh -o BatchMode=yes {{ .private.turul.ssh }} *)",
+    "Bash(zsh -ic 'cs -w')",
+    "Bash(zsh -ic 'cs -w -n')"
+  ],
+  "deny": [
+    "Bash(jira)",
+    "Bash(jira *)",
+    "Bash(curl *{{ .private.work.jira_host }}*)",
+    "Bash(wget *{{ .private.work.jira_host }}*)",
+    "WebFetch(domain:{{ .private.work.jira_host }})"
+  ],
+  "ask": [
+    "mcp__apple-mail__manage_trash"
+  ]
+}
+JSON
+)
+
+printf '%s\n' "$current" | jq --argjson permissions "$permissions" '.permissions = $permissions'

@@ -1,0 +1,62 @@
+/// For compare/compare.py only: every picture and every wrapped line, to be held against what the
+/// Python barn makes of the same input.
+namespace barn.dump
+
+priv const POSES: [barn.Pose; 6] = [.Checking, .Awake, .Trouble, .Asleep, .Stirring, .Off]
+
+priv fn show(ctx: barn.Ctx, v: barn.View) needs { std.sys.Stdio } { barn.say("${v.show(ctx, 0, [])}=====") }
+
+priv fn pictures(ctx: barn.Ctx) needs { std.sys.Stdio, std.sys.Fs } fails { barn.Die } {
+    let hosts = barn.read_hosts(ctx)?
+    let lines: Vec<str> = ["a line that is long enough to be wrapped beside the picture of a well-known computer", "two"]
+    for h in hosts {
+        let .Some(f) = h.frames.clone() else { continue }
+        for pose in POSES {
+            show(ctx, barn.card_view(ctx, f, false, pose, lines, .None, .None))
+            for t in 0..80 { show(ctx, barn.card_view(ctx, f, t % 2 == 1, pose, [], .Some(t), .None)) }
+        }
+        for step in f.waking { show(ctx, barn.card_view(ctx, f, false, .Asleep, [], .Some(0), .Some(step.clone()))) }
+    }
+    show(ctx, barn.lineup(ctx, hosts))
+    for p in 0..6 {
+        for t in 0..41 {
+            let found: Vec<barn.Found> = []
+            let known: Vec<bool> = []
+            for i in 0..hosts.len() {
+                found.push(barn.Found { colour: 90, word: "asleep", note: "since 28 Dec 03:28, turned off from here   2 running", pose: POSES[(p + i) % 6] })
+                known.push(i % 2 == 1)
+            }
+            show(ctx, barn.barn_view(ctx, hosts, found, known, t % 2 == 1, if t == 40 { .None } else { .Some(t) }))
+        }
+    }
+}
+
+priv fn words() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    for line in text.lines() {
+        for width in [1u64, 2, 5, 9, 14, 30, 80] {
+            for part in barn.wrap(line, width) { barn.say("[$part]") }
+        }
+        barn.say("${barn.quote(line)}|${barn.center(line, 21)}|${barn.pad_end(line, 21)}|${barn.first_chars(line, 7)}")
+    }
+    let x: f64 = 0.05
+    while x < 9000000000.0 {
+        barn.say("${barn.ago(x)} ${barn.fixed(x, 1)} ${barn.fixed(x, 0)}")
+        x = x * 1.37 + 0.125
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        let ctx = barn.Ctx.open()
+        ctx.cell = .Some(barn.Cell { wide: 16, high: 34 })
+        ctx.out_tty = true
+        if std.os.args().len() > 0 {
+            let _: Option<()> = try words()
+        } else if (try pictures(ctx)) is .Err(e) {
+            std.sys.Stdio.eprintln(e.text)
+            return 1
+        }
+    }
+    0
+}

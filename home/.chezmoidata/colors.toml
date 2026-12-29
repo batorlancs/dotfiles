@@ -1,0 +1,57 @@
+# Global colour palette (Kanagawa Dragon, neutral backgrounds, vivid accents).
+#
+# This is the single source of truth for the theme. Every themed config under
+# home/ is a chezmoi template (*.tmpl) that references these tokens, so editing
+# a value here and running `chezmoi apply` restyles Neovim, Rex,
+# macbar, borders, yazi, bat, fzf, delta, lazygit, gowall, pi and the Claude Code
+# themes together. The run_onchange reload script then reloads what it can.
+#
+# In a template:   {{ .colors.bg1 }}                     -> #161616
+# ARGB (borders):  0xff{{ trimPrefix "#" .colors.bg4 }} -> 0xff444444
+# Preview a rendered file:     chezmoi cat ~/.config/yazi/theme.toml
+
+[colors]
+# Backgrounds, darkest to lightest
+bg0 = "#0c0c0c"      # deepest: text on light chips, ANSI black, Claude sidebar
+bg_dim = "#121212"   # a step below the editor: delta blame
+bg1 = "#161616"      # editor and app background
+bg_term = "#1c1c1c"  # a step above bg1: Rex panes, bat selection border
+bg_popup = "#242424" # floats, pickers, menus, yazi, Neovim statusline row
+bg2 = "#2c2c2c"      # cursor line, indent guides, separators, panels
+bg3 = "#383838"      # selection, visual, borders, scope guides
+bg4 = "#444444"      # pills (opaque)
+
+# Foregrounds, dimmest to brightest
+ghost = "#45423f"    # dimmest text: Neovim line numbers
+comment = "#54514d"  # Neovim comments and docstrings, between ghost and faint
+faint = "#625e5a"    # line numbers, whitespace, non-text
+muted = "#7a7a7a"    # comments, dim text, inactive items
+gray = "#818181"     # active window border, idle/secondary text
+subtext = "#a6a69c"  # secondary text, punctuation
+text = "#d5d8d5"     # main foreground
+
+# Accents
+red = "#e97069"
+orange = "#d29d79"
+yellow = "#dec387"
+green = "#96ae7e"
+aqua = "#96b7b3"
+blue = "#90b5c6"
+violet = "#929fbf"
+pink = "#b59db6"
+gold = "#c8c093"     # kanagawa dragonYellow2: cursor, fzf spinner, ANSI 7
+
+# Bright ANSI variants (terminal slots 9-14), kanagawa wave colours
+bright_red = "#e46876"    # also battery critical, bat keywords
+bright_green = "#87a987"
+bright_yellow = "#e6c384"
+bright_blue = "#7fb4ca"
+bright_violet = "#938aa9"
+bright_aqua = "#7aa89f"
+
+# Diff backgrounds
+diff_add = "#2b3328"
+diff_delete = "#43242b"
+diff_text = "#49443c"
+diff_add_emph = "#3a4a36"    # delta plus-emph
+diff_delete_emph = "#5a2f38" # delta minus-emph
