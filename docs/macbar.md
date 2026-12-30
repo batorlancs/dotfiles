@@ -15,15 +15,16 @@ what runs it:
 
 Spaces and switching between apps are Spaceman's job, not macbar's: there are no numbered app
 slots or window counts, and Karabiner is gone (caps lock → control is set in macOS's Modifier
-Keys). Don't add them back. macbar only shows Spaceman's workspaces, like Spaceman's own
-switcher: at the far left, before the agents, one cell for every workspace that has a
-window, its number followed by the icons of its windows (tiles in reading order, then
-floating ones). The workspace in front is in a chip with a white number and coloured icons,
-the rest have a grey number and dimmed icons. A click on a cell runs `spaceman ctl switch`,
+Keys). Don't add them back. macbar only shows Spaceman's workspaces: at
+the far left, before the agents, one dark capsule with the number of every workspace that
+has a window. The one in front is a lighter segment that also shows the icons of its windows
+(tiles in reading order, then floating ones); the rest are a grey number alone. The capsule
+is what keeps them apart from the agents, so there is no divider between the two.
+A click on a number runs `spaceman ctl switch`,
 a click on an icon `spaceman ctl switch-target` for that window. It reads them from
 `~/Library/Application Support/Spaceman/workspace-state.json`, which Spaceman replaces on
 every switch and macbar watches. That file is Spaceman's own and not a documented format: if
-the cells are gone after a Spaceman update, the reader in macbar's `Data/Spaceman.swift`
+the capsule is gone after a Spaceman update, the reader in macbar's `Data/Spaceman.swift`
 is the place to look.
 
 macbar needs Accessibility permission of its own (System Settings > Privacy & Security >
