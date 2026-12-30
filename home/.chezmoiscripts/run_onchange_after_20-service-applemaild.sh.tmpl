@@ -1,0 +1,5 @@
+{{- /*
+  The mail server, on 127.0.0.1:8025, logs in /tmp/applemaild.log. Its own
+  repository, ~/code/applemaild. It needs Full Disk Access: docs/agents.md.
+*/ -}}
+{{ template "launch-agent.sh" (dict "name" "applemaild") }}

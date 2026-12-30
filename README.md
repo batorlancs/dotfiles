@@ -37,6 +37,7 @@ the list in [`tools.toml`](home/.chezmoidata/tools.toml).
 | [macbar](https://github.com/batorlancs/macbar) | the menu bar, in SwiftUI ([how it is set up here](docs/macbar.md)) |
 | [pick](https://github.com/batorlancs/pick) | the launcher, in SwiftUI ([how it is set up here](docs/pick.md)) |
 | [recap](https://github.com/batorlancs/recap) | a page that explains what a git branch changed |
+| applemaild (no remote yet) | a read-only server for Apple Mail, for agents and my own client ([how it is set up here](docs/agents.md#mail)) |
 
 Commands that live here:
 
