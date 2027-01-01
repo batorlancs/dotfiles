@@ -17,7 +17,8 @@
   "session": {
     "sidebar": "hide",
     "scrollbar": true,
-    "thinking": "hide"
+    "thinking": "hide",
+    "permissions": "autoaccept"
   },
   "tabs": {
     "mode": "off"

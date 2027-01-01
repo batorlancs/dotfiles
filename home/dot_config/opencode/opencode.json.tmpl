@@ -18,6 +18,23 @@
     }
   },
   {{- end }}
+  {{- /* Claude Agent runs Claude Code with the login of one profile (docs/agents.md). Never list both folders in one
+         configDir: opencode would then move a chat from one account to the other at a usage limit. */}}
+  "providers": {
+    "claude-agent": {
+      "settings": { "configDir": "~/.claude-personal" },
+      "models": {
+        {{- range $i, $m := list "fable" "opus" "sonnet" "haiku" }}
+        {{- if $i }},{{ end }}
+        "work-{{ $m }}": {
+          "modelID": "{{ $m }}",
+          "name": "Claude {{ title $m }} (work)",
+          "settings": { "configDir": "~/.claude-work" }
+        }
+        {{- end }}
+      }
+    }
+  },
   "provider": {
     "ollama": {
       "npm": "@ai-sdk/openai-compatible",
