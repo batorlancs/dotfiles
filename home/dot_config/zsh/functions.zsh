@@ -22,38 +22,3 @@ mpip() {
   mp info "$1" | grep "IPv4" | awk '{print $2}'
 }
 
-# connect to existing opencode instance
-opca() {
-  local username=$(whoami)
-  local ownip=$(tailscale ip -4)
-  local password="$(
-    security find-generic-password \
-      -a "$username" \
-      -s "opencode-server" \
-      -w
-  )" || return 1
-
-  export OPENCODE_SERVER_USERNAME="$username"
-  export OPENCODE_SERVER_PASSWORD="$password"
-
-  opencode attach "http://$ownip:4096"
-}
-
-# opencode remote control
-opcweb() {
-  local username=$(whoami)
-  local ownip=$(tailscale ip -4)
-  local password
-
-  password="$(
-    security find-generic-password \
-      -a "$username" \
-      -s "opencode-server" \
-      -w
-  )" || return 1
-
-  export OPENCODE_SERVER_USERNAME="$username"
-  export OPENCODE_SERVER_PASSWORD="$password"
-
-  opencode web --hostname "$ownip"  --port 4096
-}
