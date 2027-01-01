@@ -47,8 +47,11 @@ pub fn act_doctor(j: Job, _args: Vec<str>) -> i64 needs { Front } fails { Die } 
     let name = h.name.clone()
     let c = Checks { colours: ctx.out_tty, failed: 0 }
     if h.wake.is_some() {
-        let _ = c.that(home_address(h).is_some(), "this Mac is on its home network", "this Mac is not on its home network",
-            "Connecting still works through Tailscale; waking does not.")
+        let home = home_address(h).is_some()
+        let guard = waiting(j, "looking for what can wake") { _ => .Ok(guard_of(j, h)) }?
+        let who = if guard is .Some(g) { "${g.name} can wake it, from anywhere" } else { "this Mac is on its home network, so it can wake it" }
+        let _ = c.that(home || guard.is_some(), who, "nothing can wake it: this Mac is not on its home network, and no guard there answers",
+            "Connecting still works through Tailscale.")
     }
     let online = waiting(j, "asking Tailscale about") { _ =>
         .Ok(if peer_of(tailscale(ctx), h) is .Some(p) { p.online } else { false })
@@ -72,9 +75,25 @@ pub fn act_doctor(j: Job, _args: Vec<str>) -> i64 needs { Front } fails { Die } 
         else { "" }
     if !c.that(text.is_some(), "ssh logs in", "the port is open, but ssh does not log in", why) { return 1 }
     let d = std.json.Value.parse(text ?? "") ?? .Null
-    if h.os == "linux" { check_linux(mut c, ctx.config, h, d) }
+    if h.guard { check_guard(mut c, h, at, d)? } else if h.os == "linux" { check_linux(mut c, ctx.config, h, d) }
     if h.os == "wsl" && !check_wsl(mut c, ctx.config, h, d) { return 1 }
     if c.failed > 0 { 1 } else { 0 }
+}
+
+/// One that has to be on all the time.
+priv fn check_guard(mut c: Checks, h: Host, at: str, d: std.json.Value) needs { std.sys.Stdio, Machine } fails { Die } {
+    let setup = "Run ~/.config/barn/guard-setup.sh on it (its first lines say how)."
+    let _ = c.that(text_of(d, "suspend") != "yes", "it cannot go to sleep", "it can go to sleep", setup)
+    let _ = c.that(text_of(d, "off") == "yes" && text_of(d, "restart") == "yes", "it may be turned off and restarted over ssh",
+        "it may not be turned off or restarted over ssh (logind says: ${text_of(d, "off")})", setup)
+    let _ = c.that(flag(d, "logged"), "it keeps a log of its health", "it keeps no log of its health", setup)
+    let until = text_of(d, "key_expires")
+    let _ = c.that(until.is_empty(), "its Tailscale key does not expire", "its Tailscale key expires ($until), and then it drops off the tailnet",
+        "In Tailscale's admin console, in this machine's menu: Disable key expiry")
+    if agent(h, at, "status")? is .Some(text) {
+        let wrong = Status.parse(h.name, text)?.warnings.clone()
+        let _ = c.that(wrong.is_empty(), "its heat, power, memory and disk are fine", join(wrong, "; "), "")
+    }
 }
 
 priv fn check_linux(mut c: Checks, config: str, h: Host, d: std.json.Value) needs { std.sys.Stdio } {

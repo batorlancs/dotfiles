@@ -1,0 +1,68 @@
+/// What a guard changes, with another Machine in the place of the real computers.
+namespace barn
+
+priv fn host(name: str, guard: bool, wake: Option<Wake>) -> Host {
+    Host { name: name.clone(), about: "", ssh: .Some("me@$name"), address: name.clone(), os: "linux", path: .None,
+        windows: .None, wake: wake.clone(), guard, frames: .None }
+}
+
+priv fn job(away_guard: bool) -> Job {
+    let ctx = Ctx { config: "/hosts.toml", state: "/state/state.json", help_style: "", tailscale: "", ssh_port: 22,
+        out_tty: false, in_tty: false, cell: .None, columns: 80, lines: 24 }
+    let puli = host("puli", false, .Some(Wake { mac: "01:02:03:04:05:06", lan: "192.168.0.3", device: "" }))
+    let hosts: Vec<Host> = [puli]
+    if away_guard { hosts.push(host("kakas", true, .None)) }
+    Job { ctx, hosts, at: 0 }
+}
+
+priv const PACKET: [u8; 1] = [1]
+
+/// Only kakas answers, and this Mac is on another network.
+layer Away: Machine {
+    fn run(argv: Vec<str>, _input: str, _secs: u64) -> Option<Ran> {
+        let last = argv[argv.len() - 1].clone()
+        let right = is_in(argv, "me@kakas") && last == "python3 - send 01:02:03:04:05:06 192.168.0.3"
+        .Some(Ran { code: if right { 0 } else { 255 }, out: "", err: "" })
+    }
+    fn call(_argv: Vec<str>) -> i64 { 1 }
+    fn start(_argv: Vec<str>, _apart: bool) -> Option<u64> { .None }
+    fn stop(_pid: u64) {}
+    fn answers(ip: str, _port: u16) -> bool { ip == "kakas" }
+    fn addresses() -> Vec<str> { ["172.20.10.9"] }
+    fn send(_mine: str, _ip: str, _packet: Vec<u8>) -> bool { false }
+}
+
+test "away from home the guard sends the wake packet" {
+    provide { Away } {
+        let j = job(true)
+        let h = j.host()
+        let g = guard_of(j, h)
+        assert g.is_some()
+        assert home_address(h).is_none()
+        assert call_out(g, .None, h.wake ?? Wake { mac: "", lan: "", device: "" }, PACKET.to_vec())
+    }
+}
+
+test "without a guard nothing is sent from away" {
+    provide { Away } {
+        let j = job(false)
+        let h = j.host()
+        assert guard_of(j, h).is_none()
+        assert !call_out(.None, home_address(h), h.wake ?? Wake { mac: "", lan: "", device: "" }, PACKET.to_vec())
+    }
+}
+
+test "a guard is not woken by itself" {
+    provide { Away } {
+        let j = job(true)
+        assert guard_of(j, j.hosts[1]).is_none()
+    }
+}
+
+test "the status of a guard has its warnings and its day" {
+    let text = "{\"uptime\": 5, \"load\": 0.1, \"cpus\": 4, \"cpu\": 3, \"heat\": 78.2, \"day\": {\"low\": 40, \"high\": 79, \"bars\": \"▁▇\"}, \"mem_used\": 1, \"mem_total\": 4, \"disk_free\": 1, \"disk_total\": 2, \"gpu\": null, \"jobs\": [], \"containers\": null, \"busy\": [], \"warnings\": [\"hot: 78 °C\"]}"
+    let s = Status.parse("kakas", text)?
+    assert s.warnings.len() == 1
+    assert s.heat == .Some(78.2)
+    assert s.day.is_some()
+}

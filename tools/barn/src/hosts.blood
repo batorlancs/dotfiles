@@ -13,6 +13,8 @@ pub struct Host {
     path: Option<str>
     windows: Option<str>
     wake: Option<Wake>
+    /// Always on: it wakes the others, `sleep` leaves it alone, and it is drawn outside the barn.
+    guard: bool
     /// Only read where pictures are drawn.
     frames: Option<Frames>
 }
@@ -50,7 +52,8 @@ priv fn host_of(ctx: Ctx, name: str, t: toml.Value, monitor: toml.Value) -> Host
     Host {
         name: name.clone(), about: t.get_str("about") ?? "", ssh,
         address: if given.is_empty() { after } else { given },
-        os: t.get_str("os") ?? "", path: t.get_str("path"), windows: t.get_str("windows"), wake, frames,
+        os: t.get_str("os") ?? "", path: t.get_str("path"), windows: t.get_str("windows"), wake,
+        guard: t.get_bool("guard") ?? false, frames,
     }
 }
 

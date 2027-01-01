@@ -160,25 +160,36 @@ pub fn barn_view(ctx: Ctx, hosts: Vec<Host>, found: Vec<Found>, known: Vec<bool>
     let fit = std.num.max(1, (pixels - (2 * EAVE + POST).to_i64()) / (STALL + POST).to_i64()).to_u64()
     let room = std.num.max(2, (STALL + POST) * scale / cell.wide) - 1
     let out = View.none()
+    // The ones outside the barn come after the ones in it.
+    let order: Vec<u64> = []
+    for i in 0..found.len() { if !hosts[i].guard { order.push(i) } }
+    for i in 0..found.len() { if hosts[i].guard { order.push(i) } }
     let start: u64 = 0
     while start < found.len() {
         let end = std.num.min(start + fit, found.len())
         if start > 0 { out.lines.push(Line { at: 0, text: "", alone: true }) }
         let stalls: Vec<Stall> = []
-        for i in start..end {
+        let outside: Vec<Stall> = []
+        for n in start..end {
+            let i = order[n]
             if hosts[i].frames is .Some(f) {
                 let pose = found[i].pose
-                stalls.push(Stall { name: hosts[i].name.clone(), seen: look(f, known[i], pose, tick, 0x1f1611), lit: pose.lit() })
+                if hosts[i].guard {
+                    outside.push(Stall { name: hosts[i].name.clone(), seen: look(f, false, pose, tick, 0x45454d), lit: pose.lit() })
+                } else {
+                    stalls.push(Stall { name: hosts[i].name.clone(), seen: look(f, known[i], pose, tick, 0x1f1611), lit: pose.lit() })
+                }
             }
         }
-        let canvas = scene(stalls, night)
+        let canvas = scene(stalls, outside, night)
         let high = span(cell, canvas, scale).1
         out.pictures.push(Picture { line: out.lines.len(), at: 2, canvas, scale })
         for _ in 0..high { out.lines.push(Line { at: 0, text: "", alone: true }) }
         // Under each stall, in its middle: the state, then the rest, wrapped to the stall.
         let under: Vec<Vec<str>> = []
         let rows: u64 = 0
-        for i in start..end {
+        for n in start..end {
+            let i = order[n]
             let parts: Vec<str> = [found[i].word.clone()]
             for part in found[i].note.split("   ") { parts.append_move(wrap(part, room)) }
             rows = std.num.max(rows, parts.len())
@@ -196,7 +207,7 @@ pub fn barn_view(ctx: Ctx, hosts: Vec<Host>, found: Vec<Found>, known: Vec<bool>
                 let least: i64 = if line.is_empty() { 0 } else { 1 }
                 let gap = std.num.max(std.f64.round_ties_even(at - long.to_f64() / 2.0).to_i64() - length, least)
                 line.push(spaces(gap.to_u64()))
-                line.push(ctx.paint(if row == 0 { found[start + n].colour } else { 0 }, text))
+                line.push(ctx.paint(if row == 0 { found[order[start + n]].colour } else { 0 }, text))
                 length += gap + long
             }
             out.lines.push(Line { at: 0, text: line })

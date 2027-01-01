@@ -2,11 +2,11 @@
 /// one of them has it: it goes over ssh each time, so nothing has to be installed there.
 /// `status` prints JSON, `sleep` puts it (under WSL, Windows) to sleep, `ready` fails when it may
 /// not do that, `watch` sleeps after 5 idle minutes, `off` and `restart` do that to it, `doctor`
-/// prints what only that side sees.
+/// prints what only that side sees, and `send <mac> <lan>` sends a wake packet from there.
 namespace barn
 
 pub const AGENT: str = r##"
-import json, os, subprocess, sys, time
+import json, os, socket, subprocess, sys, time
 PS = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 WSL = os.path.exists(PS)
 UNIT = "barn-sleep"
@@ -67,6 +67,76 @@ def gpu():
             return {"name": name, "use": int(use), "used": int(used), "total": int(total)}
     return None
 
+def read(path):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return ""
+
+def cpu_percent():
+    def ticks():
+        t = [int(x) for x in open("/proc/stat").readline().split()[1:9]]
+        return sum(t), t[3] + t[4]
+    (all0, idle0), _, (all1, idle1) = ticks(), time.sleep(0.2), ticks()
+    return round(100 * (1 - (idle1 - idle0) / max(1, all1 - all0)))
+
+def cpu_heat():
+    """The processor's temperature, where Linux sees one (WSL does not)."""
+    base = "/sys/class/thermal/"
+    for zone in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if read(base + zone + "/type") in ("cpu-thermal", "x86_pkg_temp"):
+            return int(read(base + zone + "/temp") or 0) / 1000 or None
+    return None
+
+def firmware():
+    """What a Raspberry Pi's firmware says of its power and heat, as bits; None elsewhere."""
+    text = out("vcgencmd", "get_throttled", timeout=5) or ""
+    return int(text.split("=")[1], 16) if text.startswith("throttled=") else None
+
+HEALTH = "/var/lib/barn-health/log"
+
+def day():
+    """The last 24 hours of the log that guard-setup.sh's timer keeps: the lowest and the highest
+    temperature, a bar for each hour's highest, and how old its last line is."""
+    now, hours, low, last = time.time(), {}, None, 0
+    for line in read(HEALTH).splitlines():
+        try:
+            at, heat = [float(x) for x in line.split()[:2]]
+        except ValueError:
+            continue
+        last = max(last, at)
+        ago = int((now - at) // 3600)
+        if 0 <= ago < 24:
+            hours[ago] = max(hours.get(ago, 0), heat)
+            low = heat if low is None else min(low, heat)
+    if not last:
+        return None
+    # From 30 degrees, the lowest bar, to 86, the highest.
+    bar = lambda h: " " if h is None else "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"[min(7, max(0, int((h - 30) // 7)))]
+    return {"low": low or 0, "high": max(hours.values(), default=0), "age": now - last,
+            "bars": "".join(bar(hours.get(h)) for h in range(23, -1, -1)).strip()}
+
+def warnings(s):
+    why, bits = [], s["firmware"] or 0
+    # A Pi slows itself down from 80 degrees; a laptop's processor is made for more.
+    if s["heat"] and s["heat"] >= (75 if s["firmware"] is not None else 90):
+        why.append("hot: %d \u00b0C" % s["heat"])
+    if bits & 0x1:
+        why.append("too little power: check its power supply")
+    elif bits & 0x10000:
+        why.append("had too little power since its last start")
+    if bits & 0xc:
+        why.append("slowed down by heat")
+    elif bits & 0xc0000:
+        why.append("was slowed down by heat since its last start")
+    if s["mem_used"] > 0.9 * s["mem_total"]:
+        why.append("memory almost full")
+    if s["disk_free"] < 0.1 * s["disk_total"]:
+        why.append("disk almost full")
+    if s["day"] and s["day"]["age"] > 1200:
+        why.append("its health log has stopped")
+    return why
+
 def status():
     mem = dict(l.split(":", 1) for l in open("/proc/meminfo"))
     kb = lambda k: int(mem[k].split()[0]) * 1024
@@ -74,7 +144,8 @@ def status():
     names = out("docker", "ps", "--format", "{{.Names}}", timeout=5)
     return {
         "uptime": float(open("/proc/uptime").read().split()[0]),
-        "load": os.getloadavg()[0], "cpus": os.cpu_count(),
+        "load": os.getloadavg()[0], "cpus": os.cpu_count(), "cpu": cpu_percent(),
+        "heat": cpu_heat(), "firmware": firmware(), "day": day(),
         "mem_used": kb("MemTotal") - kb("MemAvailable"), "mem_total": kb("MemTotal"),
         "disk_free": disk.f_bavail * disk.f_frsize, "disk_total": disk.f_blocks * disk.f_frsize,
         "gpu": gpu(), "jobs": jobs(),
@@ -161,9 +232,27 @@ def cards():
                        "lan": [a["local"] for a in card["addr_info"]]}
     return found
 
+def key_expires():
+    """When this computer drops off the tailnet by itself, or nothing."""
+    try:
+        return json.loads(out("tailscale", "status", "--json") or "{}")["Self"].get("KeyExpiry", "")[:10]
+    except (KeyError, ValueError):
+        return "unknown"
+
+def send(mac, lan):
+    """A magic packet to the whole home network, and to the computer's own address."""
+    packet = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "").replace("-", "")) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.sendto(packet, (lan.rsplit(".", 1)[0] + ".255", 9))
+        try:
+            s.sendto(packet, (lan, 9))
+        except OSError:
+            pass  # the broadcast is the one that counts
+
 def doctor():
     if not WSL:
-        return {"suspend": can_suspend(), "off": can("PowerOff"), "restart": can("Reboot"),
+        return {"key_expires": key_expires(), "logged": day() is not None, "suspend": can_suspend(), "off": can("PowerOff"), "restart": can("Reboot"),
                 "cards": cards()}
     code = """
 $t = Get-ScheduledTask -TaskName 'WSL SSH Proxy' -ErrorAction SilentlyContinue
@@ -184,9 +273,12 @@ what = sys.argv[1]
 if what == "status":
     s = status()
     s["busy"] = busy(s)
+    s["warnings"] = warnings(s)
     print(json.dumps(s))
 elif what == "doctor":
     print(json.dumps(doctor()))
+elif what == "send":
+    send(*sys.argv[2:4])
 elif what == "ready":
     ready()
 elif what == "sleep":

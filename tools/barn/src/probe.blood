@@ -32,11 +32,19 @@ pub fn agent(h: Host, at: str, what: str) -> Option<str> needs { Machine } fails
 
 pub struct Gpu { name: str, percent: i64, used: f64, total: f64 }
 
+/// The last 24 hours of the health log, where one is kept.
+pub struct Day { low: f64, high: f64, bars: str }
+
 /// What AGENT's `status` says.
 pub struct Status {
     uptime: f64
     load: f64
     cpus: i64
+    cpu: f64
+    /// The processor's temperature, where it is known.
+    heat: Option<f64>
+    day: Option<Day>
+    warnings: Vec<str>
     mem_used: f64
     mem_total: f64
     disk_free: f64
@@ -78,7 +86,15 @@ pub fn Status.parse(name: str, text: str) -> Status fails { Die } {
         }
         let boxes: Option<Vec<str>> = .None
         if v.get_view("containers") is .Some(c) && c.is_array() { boxes = .Some(strings(v, "containers")) }
+        let heat: Option<f64> = .None
+        if v.get_view("heat") is .Some(x) && !x.is_null() { heat = x.as_f64() }
+        let day: Option<Day> = .None
+        if v.get_view("day") is .Some(x) && x.is_object() {
+            let bars = if x.get_view("bars") is .Some(b) { b.as_str() ?? "" } else { "" }
+            day = .Some(Day { low: number(x, "low")?, high: number(x, "high")?, bars })
+        }
         Status {
+            cpu: number(v, "cpu")?, heat, day, warnings: strings(v, "warnings"),
             uptime: number(v, "uptime")?, load: number(v, "load")?, cpus: number(v, "cpus")?.to_i64(),
             mem_used: number(v, "mem_used")?, mem_total: number(v, "mem_total")?,
             disk_free: number(v, "disk_free")?, disk_total: number(v, "disk_total")?,
@@ -168,13 +184,27 @@ pub fn summary(ctx: Ctx, h: Host, state: State, peers: Vec<Peer>) -> Found needs
             remember(ctx, h.name, if s.when_done { .WhenDone } else { .Nothing })?
             let parts: Vec<str> = ["up ${ago(s.uptime)}"]
             if s.gpu is .Some(g) { parts.push("GPU ${g.percent}%") }
+            if h.guard {
+                if s.heat is .Some(t) { parts.push("${fixed(t, 0)} °C") }
+                parts.push("CPU ${fixed(s.cpu, 0)}%")
+                if s.warnings.len() > 0 {
+                    for w in s.warnings { parts.push(w.clone()) }
+                    return Found { colour: 33, word: "warning", note: join(parts, "   "), pose: .Trouble }
+                }
+                return Found { colour: 32, word: "on guard", note: join(parts, "   "), pose: .Awake }
+            }
             parts.push(if s.jobs.len() > 0 { "${s.jobs.len()} running" } else { "nothing running" })
             if s.when_done { parts.push("will sleep when done") }
             Found { colour: 32, word: "awake", note: join(parts, "   "), pose: .Awake }
         }
         .NoSsh => Found { colour: 33, word: "no ssh", note: "on, but ssh does not answer: barn ${h.name} doctor", pose: .Trouble },
         .NoWsl => Found { colour: 33, word: "no WSL", note: "Windows is on, but WSL does not answer: barn ${h.name} doctor", pose: .Trouble },
-        .Offline => offline_note(ctx, h, peers),
+        .Offline => {
+            let f = offline_note(ctx, h, peers)
+            if !h.guard || f.pose == .Off { return f }
+            let note = if f.note.is_empty() { "" } else { "${f.note}   " }
+            Found { colour: 31, word: "offline", note: "${note}check its power and its Wi-Fi", pose: .Asleep }
+        }
         .Unknown => {
             if peer_of(peers, h) is .Some(p) && p.online {
                 return Found { colour: 32, word: "online", note: "status only", pose: .Awake }

@@ -17,6 +17,9 @@ ssh = "me@100.64.0.2"
 mac = "00:00:00:00:00:00"
 lan = "192.168.0.3"
 
+[private.kakas]
+ssh = "me@100.64.0.3"
+
 [private.work]
 gitlab_host = "gitlab.example.com"
 gitlab_project = "group/project"

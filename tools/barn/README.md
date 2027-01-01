@@ -86,7 +86,7 @@ description under 46.
   after barn, and remove the same thing under its fleet name. A computer set up before the
   rename keeps the fleet names (they work the same) until its script is run there again.
   Those `rm` lines and the one firewall line are the only places that still say fleet.
-- **Nothing is installed on the other side**: the script sends its `AGENT` part over ssh each
+- **Nothing is installed on the other side** (but kakas' health log): the script sends its `AGENT` part over ssh each
   time. `sleep --when-done` leaves a copy in `~/.cache/barn` there and runs it as the user
   service `barn-sleep`, so the Mac can be closed.
 - **puli** (called think before) is a ThinkPad X270 with Omarchy (Arch), `os = "linux"`. A Linux computer needs
@@ -100,6 +100,22 @@ description under 46.
   the disk password at its keyboard, then logs in by itself and starts Sunshine.
   `home/dot_config/barn/linux-tpm-unlock.sh`, run there once with sudo, lets its security chip
   unlock the disk instead (`--undo` takes it back; the password stays the fallback).
+- **kakas** is a Raspberry Pi 5 (Raspberry Pi OS Lite, on Wi-Fi) and the **guard**, `guard = true`
+  in `hosts.toml`: always on, at home, on the tailnet, so the others can be woken from
+  anywhere. `barn kakas sleep` refuses, `barn all sleep` passes over it, `off` asks for a y
+  and then for its name. It is drawn on a fence beside the barn, calling to it
+  (`yard()` in `src/scene.blood`), after the others whatever its place in `hosts.toml`.
+  `home/dot_config/barn/guard-setup.sh`, run there once with sudo, masks suspend, makes a
+  touch of its power button do nothing, allows `off` and `restart` over ssh, turns off
+  Wi-Fi power saving, and starts `barn-health.timer`. Its sudo password is in this Mac's Keychain
+  (`security find-generic-password -s raspberrypi`).
+- **Health**: `status` has the processor's use and its temperature (not under WSL), and
+  `warnings()` in AGENT is the one place that decides what is wrong: heat (75 °C on a
+  Pi, 90 elsewhere), too little power or slowed down by heat (a Pi's firmware says so), memory or
+  disk over 90% full, a health log that stopped. They are in `barn <name> status`; for the guard
+  also in the barn, as `warning` and the `!`. `barn-health.timer` writes a line every 5 minutes to
+  `/var/lib/barn-health/log` on kakas, 7 days of them; `status` shows the last day, one bar
+  for each hour's highest. Nothing tells me of a warning by itself: it shows when `barn` runs.
 - **Screens** all go one way: Sunshine on the computer that is shown, Moonlight on the one
   that looks (`brew install --cask moonlight` here), and `barn <name> screen` opens it, over
   the home network when both are on it, else over Tailscale. Each pair of computers is paired
@@ -112,12 +128,13 @@ description under 46.
   puli's also has `hevc_mode = 1` (only H.264): its Intel driver (26.3.5) fails on Sunshine's
   HEVC, which crashes Sunshine as soon as a stream starts.
 - **Waking** is a magic packet over Wi-Fi: only from the home network, and only from sleep,
-  not shutdown. On turul it needs "Resume By PCI-E Device" enabled in the BIOS and
+  not shutdown. kakas sends it (AGENT's `send`), so this Mac can be anywhere; at home the Mac
+  sends it too, which still works when kakas is off. On turul it needs "Resume By PCI-E Device" enabled in the BIOS and
   `powercfg /deviceenablewake` for the Wi-Fi card. Windows logs such a wake as "Power Button".
   turul's own power button is set to sleep, not shut down, in every power plan
   (`powercfg /setacvalueindex <plan> SUB_BUTTONS PBUTTONACTION 1`), so a press keeps it
   wakeable.
-- **Tailscale key expiry is off** for turul and puli (admin console, the machine's menu,
+- **Tailscale key expiry is off** for turul, puli and kakas (admin console, the machine's menu,
   "Disable key expiry"): an expired key drops a computer off the tailnet until someone signs
   in again at it. A computer added later needs the same.
 - **turul's WSL** starts at the Windows login through the scheduled task "WSL SSH Proxy"

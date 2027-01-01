@@ -89,7 +89,11 @@ pub fn act_status(j: Job, args: Vec<str>) -> i64 needs { Front } fails { Die } {
     let .Awake(s) = state else { return 1 }
     if ctx.cell.is_some() { say("") }
     say("  up       ${ago(s.uptime)}")
-    say("  CPU      load ${fixed(s.load, 1)} on ${s.cpus} threads")
+    say("  CPU      ${fixed(s.cpu, 0)}%, load ${fixed(s.load, 1)} on ${s.cpus} threads")
+    if s.heat is .Some(t) {
+        let past = if s.day is .Some(d) { "   last 24 hours ${fixed(d.low, 0)} to ${fixed(d.high, 0)} °C  ${d.bars}" } else { "" }
+        say("  heat     ${fixed(t, 0)} °C$past")
+    }
     say("  memory   ${gigabytes(s.mem_used)} of ${gigabytes(s.mem_total)}")
     say("  disk     ${gigabytes(s.disk_free)} free of ${gigabytes(s.disk_total)}")
     if s.gpu is .Some(g) {
@@ -101,6 +105,7 @@ pub fn act_status(j: Job, args: Vec<str>) -> i64 needs { Front } fails { Die } {
     say("  running  ${if s.jobs.is_empty() { "nothing" } else { s.jobs[0].clone() }}")
     for i in 1..std.num.max(1, s.jobs.len()) { say("           ${s.jobs[i]}") }
     if s.when_done { say("  sleep    when done (barn ${h.name} sleep --cancel takes it back)") }
+    for w in s.warnings { say("  ${ctx.paint(33, "warning")}  $w") }
     0
 }
 
@@ -155,26 +160,49 @@ pub fn magic_packet(mac: str) -> Option<Vec<u8>> {
     .Some(out)
 }
 
+/// The guard that can wake `h`: an always-on computer at home that answers.
+pub fn guard_of(j: Job, h: Host) -> Option<Host> needs { Machine } {
+    for g in j.hosts {
+        if g.guard && g.ssh.is_some() && g.name != h.name && port_open(j.ctx, g) { return .Some(g.clone()) }
+    }
+    .None
+}
+
+/// One wake packet from every place that can send it: the guard, which is always at home, and this
+/// Mac when it is there too. False when none of them could.
+priv fn call_out(guard: Option<Host>, mine: Option<str>, w: Wake, packet: Vec<u8>) -> bool needs { Machine } {
+    let sent = false
+    if guard is .Some(g) && g.ssh is .Some(at) {
+        if (try agent(g, at, "send ${w.mac} ${w.lan}")) is .Ok(.Some(_)) { sent = true }
+    }
+    if mine is .Some(ip) {
+        if Machine.send(ip, "${w.lan[..w.lan.rfind(".") ?? 0]}.255", packet) { sent = true }
+        // macOS refuses its own address for a while once it found nobody there; the broadcast is
+        // the one that counts.
+        let _ = Machine.send(ip, w.lan, packet)
+    }
+    sent
+}
+
 /// Wakes it and waits until ssh answers.
 pub fn wake(j: Job, wait: view Mutex<Wait>) needs { Work } fails { Die } {
     let h = j.host()
     let ctx = j.ctx.clone()
     let name = h.name.clone()
+    if h.guard { fail die("$name does not answer, and nothing can wake it: check its power and its Wi-Fi") }
     let .Some(w) = h.wake.clone() else { fail die("waking $name is not set up in ${ctx.config}") }
-    let .Some(mine) = home_address(h) else {
-        fail die("this Mac is not on $name's network, and $name can only be woken from there")
+    let guard = guard_of(j, h)
+    let mine = home_address(h)
+    if guard.is_none() && mine.is_none() {
+        fail die("$name can only be woken from its own network: this Mac is not on it, and no guard there answers")
     }
     let .Some(packet) = magic_packet(w.mac) else { fail die("mac for $name in ${ctx.config} is not a hardware address") }
     let at = h.need_ssh(ctx)?
-    let everyone = "${w.lan[..w.lan.rfind(".") ?? 0]}.255"
     let off = recall(ctx, name) is .Off(_)
     if !ctx.out_tty { std.sys.Stdio.eprintln("waking $name...") }
-    step(wait, h, "waking $name", if off { .Off } else { .Asleep })
+    step(wait, h, if guard is .Some(g) { "${g.name} is waking $name" } else { "waking $name" }, if off { .Off } else { .Asleep })
     for _ in 0..8 {
-        if !Machine.send(mine, everyone, packet) { fail die("the wake packet for $name could not be sent") }
-        // macOS refuses its own address for a while once it found nobody there; the broadcast is
-        // the one that counts.
-        let _ = Machine.send(mine, w.lan, packet)
+        if !call_out(guard, mine, w, packet) { fail die("the wake packet for $name could not be sent") }
         pause(2)
         if ssh_up(at) {
             step(wait, h, "$name is waking up", .Stirring)
@@ -303,6 +331,12 @@ pub fn act_sleep(j: Job, args: Vec<str>, every: bool) -> i64 needs { Front } fai
     let h = j.host()
     let ctx = j.ctx.clone()
     let at = h.need_ssh(ctx)?
+    if h.guard {
+        let why = "${h.name} stays on: it wakes the others, and nothing could wake it"
+        if !every { fail die(why) }
+        say(why)
+        return 0
+    }
     knows_power(h, ctx, "sleep")?
     let how = if args.len() > 0 { args[0].clone() } else { "" }
     if args.len() > 1 || (args.len() == 1 && !is_in(["--force", "--when-done", "--cancel"], how)) {
@@ -331,7 +365,7 @@ pub fn act_power(j: Job, args: Vec<str>, off: bool) -> i64 needs { Front } fails
     knows_power(h, ctx, what)?
     if args.len() > 0 { fail die("$what takes no options") }
     if !(ctx.in_tty && ctx.out_tty) {
-        let instead = if off { ". barn $name sleep keeps it wakeable" } else { "" }
+        let instead = if off && !h.guard { ". barn $name sleep keeps it wakeable" } else { "" }
         fail die("$what is only done by a person at a terminal, who answers y$instead")
     }
     let text = on_card(j, "checking $name", .Checking) { _ =>
@@ -347,8 +381,15 @@ pub fn act_power(j: Job, args: Vec<str>, off: bool) -> i64 needs { Front } fails
     } else {
         say("WSL on $name does not answer, so this goes through Windows' own ssh.")
     }
-    if off { say("Off is not sleep: wake does not reach $name then, only its power button turns it on.") }
+    if h.guard {
+        say("$name wakes the others. ${if off { "While it is off, they can only be woken from home, and $name only starts again when someone there presses its power button." } else { "Until it is back, they can only be woken from home." }}")
+    } else if off { say("Off is not sleep: wake does not reach $name then, only its power button turns it on.") }
     if !(ask(ctx, if off { "Turn $name off?" } else { "Restart $name?" }, false) ?? false) {
+        say("nothing done")
+        return 1
+    }
+    // A y is typed out of habit, a name is not.
+    if h.guard && off && answer(ctx, "Type $name to turn it off: ") != name {
         say("nothing done")
         return 1
     }
