@@ -87,10 +87,12 @@ Rules for writing one:
 - Claude Code has a command of its own named `/recap`. A skill with a built-in's name is
   still loaded when I ask for it, but pick another name for a new skill.
 
-| Skill | What it does |
-| --- | --- |
-| `recap` | Writes the notes for the branch's recap page with the `recap` CLI and opens it. |
-| `barn` | My other computers and how to reach them with `barn`: turul for power (GPU, Docker), puli for random things, kakas only to wake the others. Facts about them are written in the skill, so update it when a computer changes. |
+The skills:
+
+- **`recap`** writes the notes for the branch's recap page with the `recap` CLI and opens it.
+- **`barn`** is about my other computers and how to reach them with `barn`: turul for power (GPU,
+  Docker), puli for random things, kakas only to wake the others. Facts about them are written in
+  the skill, so update it when a computer changes.
 
 `home/dot_config/barn/executable_turul-docker` starts Docker Desktop on turul and lives there as
 `~/.local/bin/turul-docker`. turul is not managed by chezmoi, so copy it over with `scp` after a

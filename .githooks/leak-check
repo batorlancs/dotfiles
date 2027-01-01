@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Stops private things from reaching this public repository.
+
+  leak-check staged          what is about to be committed (pre-commit)
+  leak-check message FILE    a commit message (commit-msg)
+  leak-check push REMOTE     every outgoing commit, refs on stdin (pre-push)
+  leak-check tree            every file that is not ignored (just check)
+  leak-check history         every commit of every branch and tag
+
+It looks for the values of private.toml, addresses, files that hold secrets, a
+commit email that is not GitHub's noreply one, and whatever gitleaks knows.
+It prints where a leak is and never the leak itself. The hooks refuse when they
+cannot check. An exception goes in `allow` of [private.leaks] in private.toml.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+os.environ["PATH"] += ":/opt/homebrew/bin:/usr/local/bin"  # for git started by an app
+EXAMPLE = "home/.chezmoidata/private.example.toml"
+ZERO = re.compile(r"^0+$")
+
+SECRET_FILES = re.compile(
+    r"(^|/)(private(?!\.example\.toml$)[^/]*\.toml[^/]*|(dot_)?\.?env(\.(?!example$|sample$)[^/]*)?"
+    r"|(private_)?service\.json|(private_)?(dot_)?\.?(netrc|npmrc|pgpass)|(private_)?id_(rsa|ed25519|ecdsa)"
+    r"|(private_)?token|[^/]+\.(pem|p12|pfx|key|keychain-db|kdbx|sqlite|db))$", re.I)
+PATTERNS = [
+    ("email address", re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")),
+    ("IP address", re.compile(r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])")),
+    ("MAC address", re.compile(r"(?<![\w:])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![\w:])", re.I)),
+    ("Tailscale name", re.compile(r"[\w-]+\.ts\.net\b", re.I)),
+]
+# Addresses that say nothing: this machine, Tailscale's whole range, every iPhone hotspot.
+HARMLESS = re.compile(
+    r"^(127\.|0\.0\.0\.0$|255\.|100\.64\.0\.0$|172\.20\.10\.|01:02:03:04:05:06$|git@|noreply@github\.com$)"
+    r"|@users\.noreply\.github\.com$|[@.]example\.(com|org|net)$", re.I)
+
+
+def die(text):
+    sys.exit(f"leak-check: {text}")
+
+
+def run(*cmd, stdin=None, env=None):
+    try:
+        done = subprocess.run(cmd, input=stdin, capture_output=True, env=env)
+    except FileNotFoundError:
+        die(f"{cmd[0]} is not installed, so nothing was checked")
+    if done.returncode:
+        die(f"{cmd[0]} failed: {done.stderr.decode('utf-8', 'replace').strip()}")
+    return done.stdout.decode("utf-8", "replace")
+
+
+def git(*args):
+    return run("git", "-c", "core.quotePath=false", *args)
+
+
+def private_values(required):
+    """Patterns for the values in private.toml, and the exceptions listed there."""
+    # A worktree has no private.toml of its own: use the main checkout's.
+    main = os.path.dirname(os.path.abspath(git("rev-parse", "--git-common-dir").strip()))
+    source = next((d for d in (os.getcwd(), main)
+                   if os.path.isfile(f"{d}/home/.chezmoidata/private.toml")), None)
+    if not source:
+        if required:
+            die("private.toml is missing, so private values cannot be checked")
+        print("leaks: no private.toml, its values are not checked")
+        return [], set()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    data = json.loads(run("chezmoi", "--source", source, "data", "--format", "json", env=env))["private"]
+    allow = set(data.pop("leaks", {}).get("allow", []))
+    with open(f"{source}/{EXAMPLE}", encoding="utf-8") as file:
+        example = file.read().lower()
+    found = {}
+
+    def walk(key, value):
+        if isinstance(value, dict):
+            for name, inner in value.items():
+                walk(f"{key}.{name}" if key else name, inner)
+        elif isinstance(value, list):
+            for inner in value:
+                walk(key, inner)
+        else:
+            lines = str(value).splitlines()
+            for line in lines:
+                if len(lines) > 1 and len(line.strip()) < 12:
+                    continue  # the last word of a wrapped sentence
+                # user@host:port gives away the host on its own too.
+                host = re.fullmatch(r"[^@\s]+@([^@\s:]+)(:\d+)?", line.strip())
+                for part in (line.strip(), host and host[1]):
+                    if part and len(part) >= 3 and f'"{part.lower()}"' not in example:
+                        found.setdefault(part.lower(), key)
+
+    walk("", data)
+    return [(f"private.{key}", re.compile(rf"(?<![a-z0-9]){re.escape(value)}(?![a-z0-9])", re.I))
+            for value, key in found.items()], allow
+
+
+def read_log(text):
+    """(place, path, line) for what a diff or `git log -p` adds, and file names."""
+    commit, path, in_hunk = "", "", False
+    for line in text.split("\n"):
+        if line.startswith("\0commit "):
+            commit, path, in_hunk = line[8:16] + " ", "", False
+        elif line.startswith("diff --git "):
+            in_hunk = False
+            path = line.rsplit(" b/", 1)[-1]
+            yield f"{commit}{path}", path, None
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            yield f"{commit}{path}", path, line[1:]
+        elif commit and not path:
+            yield f"{commit}(message)", "", line
+
+
+DIFF = ("--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=d", "-U0")
+
+
+def commits(*revs):
+    log = git("log", "-p", *DIFF, "--diff-merges=first-parent", "--format=%x00commit %H%n%B", *revs)
+    emails = git("log", "--format=%h %ae%n%h %ce", *revs).splitlines()
+    return list(read_log(log)), [tuple(line.split(" ", 1)) for line in emails]
+
+
+def tree():
+    for path in git("ls-files", "-z", "-co", "--exclude-standard").split("\0"):
+        if not path or not os.path.lexists(path):
+            continue
+        yield path, path, None
+        if os.path.islink(path):
+            yield path, path, os.readlink(path)
+        elif os.path.isfile(path):
+            with open(path, "rb") as file:
+                for number, line in enumerate(file.read().decode("utf-8", "replace").split("\n"), 1):
+                    yield f"{path}:{number}", path, line
+
+
+def find(entries, emails, values, allow):
+    with open(EXAMPLE, encoding="utf-8") as file:
+        placeholders = file.read().lower()
+    found = {}
+
+    def add(place, path, what):
+        if f"{what} {path}" not in allow:
+            found[place, what] = None
+
+    for place, path, line in entries:
+        text = path if line is None else line
+        if line is None and SECRET_FILES.search(path):
+            add(place, path, "file that holds secrets")
+        for what, pattern in values:
+            if pattern.search(text):
+                add(place, path, what)
+        for what, pattern in PATTERNS:
+            for match in pattern.findall(text):
+                if not HARMLESS.search(match) and match.lower() not in placeholders:
+                    add(place, path, what)
+    for commit, email in emails:
+        if not re.search(r"^noreply@github\.com$|@users\.noreply\.github\.com$", email):
+            add(commit, "", "commit email that is not GitHub's noreply one")
+
+    lines = [(place, path, line) for place, path, line in entries if line is not None]
+    report = run("gitleaks", "stdin", "--no-banner", "--log-level=error", "--redact=100", "--exit-code=0",
+                 "--report-format=json", "--report-path=-",
+                 stdin="\n".join(re.sub(r"[\r\0]", " ", line) for _, _, line in lines).encode())
+    for leak in json.loads(report or "[]") or []:
+        place, path, _ = lines[min(max(leak["StartLine"], 1), len(lines)) - 1]
+        add(place, path, f"secret ({leak['RuleID']})")
+    return list(found)
+
+
+def main():
+    mode, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    os.chdir(git("rev-parse", "--show-toplevel").strip())
+    emails = []
+    if mode == "staged":
+        entries = list(read_log(git("diff", "--cached", *DIFF)))
+        for who in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+            emails.append((who, re.search(r"<(.*)>", git("var", who))[1]))
+    elif mode == "message" and args:
+        with open(args[0], encoding="utf-8", errors="replace") as file:
+            text = re.split(r"^# -+ >8 -+$", file.read(), flags=re.M)[0]
+        entries = [("commit message", "", line) for line in text.split("\n") if not line.startswith("#")]
+    elif mode == "push" and args:
+        entries = []
+        for ref in sys.stdin.read().splitlines():
+            _, local, remote_ref, _ = ref.split()
+            if ZERO.match(local):
+                continue
+            entries.append((f"name of {remote_ref.split('/')[1]}", "", remote_ref))
+            if git("cat-file", "-t", local).strip() == "tag":
+                entries += [("tag message", "", line) for line in git("cat-file", "tag", local).split("\n\n", 1)[-1].split("\n")]
+            more, who = commits(local, "--not", f"--remotes={args[0]}")
+            entries += more
+            emails += who
+    elif mode == "tree":
+        entries = list(tree())
+    elif mode == "history":
+        entries, emails = commits("--branches", "--tags", "--remotes")
+    else:
+        die(__doc__)
+
+    values, allow = private_values(required=mode != "tree")
+    leaks = find(entries, emails, values, allow)
+    for place, what in leaks:
+        print(f"  {place}: {what}", file=sys.stderr)
+    if leaks:
+        die(f"{len(leaks)} found, and this repository is public. Move the value to private.toml, "
+            "or see docs/private.md. Do not use --no-verify.")
+    if mode in ("tree", "history"):
+        print("leaks: ok")
+
+
+main()

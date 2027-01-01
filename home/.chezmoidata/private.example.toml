@@ -35,3 +35,7 @@ ct_groups = [
   "frontend|3000",
   "database|5432",
 ]
+
+# What the leak check lets through, as "<what it printed> <path>" (docs/private.md).
+[private.leaks]
+allow = []

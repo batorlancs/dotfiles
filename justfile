@@ -20,7 +20,7 @@ apply:
     chezmoi --source "{{src}}" apply
 
 # Everything below: run it before a commit
-check: check-templates check-shell check-plists check-private
+check: check-templates check-shell check-plists check-leaks
 
 # Every template renders
 check-templates:
@@ -34,7 +34,7 @@ check-shell:
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     fail=0 count=0
-    for f in install $(git ls-files tools home); do
+    for f in install $(git ls-files .githooks tools home); do
       [ -f "$f" ] || continue
       case "$f" in
         home/.chezmoitemplates/*) continue ;;
@@ -65,23 +65,19 @@ check-plists:
     command -v plutil > /dev/null || { echo "plists: skipped, no plutil"; exit 0; }
     plutil -lint -s home/private_Library/LaunchAgents/*.plist && echo "plists: ok"
 
-# No value of private.toml is written in a tracked file
-check-private:
+# Nothing private is in the files, and the git hooks that check each commit and push are on (docs/private.md)
+check-leaks:
     #!/bin/sh
     set -eu
     cd "{{src}}"
-    [ -f home/.chezmoidata/private.toml ] || { echo "private: skipped, no private.toml"; exit 0; }
-    fail=0
-    # Every string in private.toml of three characters or more, except the
-    # placeholders that private.example.toml has too.
-    chezmoi --source "{{src}}" data --format json \
-      | jq -r '.private | .. | strings | select(length >= 3)' | sort -u > "${TMPDIR:-/tmp}/private-values.$$"
-    while IFS= read -r value; do
-      grep -qF -- "$value" home/.chezmoidata/private.example.toml && continue
-      if git ls-files -z | xargs -0 grep -nwIF -- "$value" /dev/null; then
-        fail=1
-      fi
-    done < "${TMPDIR:-/tmp}/private-values.$$"
-    rm -f "${TMPDIR:-/tmp}/private-values.$$"
-    [ "$fail" = 0 ] && echo "private: ok" || echo "private: the lines above hold a value from private.toml"
-    exit "$fail"
+    .githooks/leak-check tree
+    [ -n "${CI:-}" ] || [ "$(git config core.hooksPath)" = .githooks ] ||
+      { echo "leaks: the git hooks are off, turn them on with: just hooks"; exit 1; }
+
+# Look for leaks in every commit of every branch, the published ones too
+check-history:
+    @cd "{{src}}" && .githooks/leak-check history
+
+# Turn on the git hooks that refuse a commit or push with something private in it
+hooks:
+    git -C "{{src}}" config core.hooksPath .githooks

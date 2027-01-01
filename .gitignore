@@ -4,4 +4,5 @@ __pycache__/
 .DS_Store
 
 # Private values, see private.example.toml
-home/.chezmoidata/private.toml
+home/.chezmoidata/private*.toml*
+!home/.chezmoidata/private.example.toml

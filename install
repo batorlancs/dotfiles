@@ -35,6 +35,9 @@ step "uv and Bun"
 [ -x "$HOME/.local/bin/uv" ] || have uv || curl -LsSf https://astral.sh/uv/install.sh | sh
 [ -x "$HOME/.bun/bin/bun" ] || have bun || curl -fsSL https://bun.sh/install | bash
 
+step "Git hooks that stop private values"
+git -C "$REPO" config core.hooksPath .githooks
+
 step "Private values"
 PRIVATE="$REPO/home/.chezmoidata/private.toml"
 if [ ! -f "$PRIVATE" ]; then

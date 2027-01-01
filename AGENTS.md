@@ -4,6 +4,9 @@ My macOS setup, managed by [chezmoi](https://chezmoi.io) in **copy mode**. This 
 (`~/dotfiles`) is the source and the files in `$HOME` are copies: an edit here does not reach
 `$HOME` until `chezmoi apply`.
 
+**It is public on GitHub**: every file, commit message and branch name that is pushed can be read
+by anyone, for good. Read "Private values" before you add anything.
+
 ## Golden rule
 
 Change config **in this repository**, then run `chezmoi apply`. Don't edit a dotfile in `$HOME`
@@ -16,6 +19,7 @@ add it with `chezmoi add`.
 ```
 install                 sets up a new Mac
 justfile                diff, status, apply, check
+.githooks/              refuse a commit or push with something private in it
 Brewfile                what the setup needs from Homebrew
 docs/                   how each part works, one note per part
 tools/                  commands that are built, one folder each with a ./run
@@ -38,22 +42,29 @@ the reverse.
 
 ## Where a new thing goes
 
-| Adding | It goes in | Also change |
-| --- | --- | --- |
-| A short name for a command | `home/dot_config/zsh/aliases.zsh` | |
-| Something that must change the current shell | `home/dot_config/zsh/functions.zsh` | |
-| A PATH entry or a tool's shell setup | `home/dot_config/zsh/tools.zsh`, where the order matters | |
-| A command that is one script | `home/private_dot_local/bin/executable_<name>` | the list in `README.md`; a note in `docs/` when it needs explaining |
-| A command that is built and belongs to this setup | `tools/<name>/` with a `./run` that builds and installs it | a script in `home/.chezmoiscripts/` that calls `./run`, like `11-barn` |
-| A program that is useful without this setup | its own repository in `~/code/<name>`, with a `./run` | an entry in `home/.chezmoidata/tools.toml`; only its config is kept here |
-| Something that runs in the background | `home/private_Library/LaunchAgents/com.gergelybator.<name>.plist` | a two-line `20-service-<name>` script in `home/.chezmoiscripts/` |
-| Config of an app | `home/dot_config/<app>/` | `Brewfile` when the app is new |
-| A file that uses colours | a `.tmpl` with `{{ .colors.<token> }}` | `docs/theme.md`, and the `30-theme-reload` script when the app can reload |
-| A value that is private | `home/.chezmoidata/private.toml` | a placeholder in `private.example.toml` |
-| A step that runs on apply | `home/.chezmoiscripts/` | see "Apply scripts" below |
-| A program from Homebrew | `Brewfile` | |
-| A preference for every agent and project | `home/dot_agents/AGENTS.md`, kept short | |
-| A skill for Claude Code and opencode | `home/dot_agents/skills/<name>/SKILL.md`, one markdown file that both read | the table in `docs/agents.md` |
+- **A short name for a command:** `home/dot_config/zsh/aliases.zsh`.
+- **Something that must change the current shell:** `home/dot_config/zsh/functions.zsh`.
+- **A PATH entry or a tool's shell setup:** `home/dot_config/zsh/tools.zsh`, where the order
+  matters.
+- **A command that is one script:** `home/private_dot_local/bin/executable_<name>`. Add it to the
+  list in `README.md`, and write a note in `docs/` when it needs explaining.
+- **A command that is built and belongs to this setup:** `tools/<name>/` with a `./run` that
+  builds and installs it, and a script in `home/.chezmoiscripts/` that calls it, like `11-barn`.
+- **A program that is useful without this setup:** its own repository in `~/code/<name>`, with a
+  `./run` and an entry in `home/.chezmoidata/tools.toml`. Only its config is kept here.
+- **Something that runs in the background:**
+  `home/private_Library/LaunchAgents/com.gergelybator.<name>.plist`, and a two-line
+  `20-service-<name>` script in `home/.chezmoiscripts/`.
+- **Config of an app:** `home/dot_config/<app>/`, and the `Brewfile` when the app is new.
+- **A file that uses colours:** a `.tmpl` with `{{ .colors.<token> }}`. Update `docs/theme.md`, and
+  the `30-theme-reload` script when the app can reload.
+- **A value that is private:** `home/.chezmoidata/private.toml`, with a placeholder in
+  `private.example.toml`.
+- **A step that runs on apply:** `home/.chezmoiscripts/`, see "Apply scripts" below.
+- **A program from Homebrew:** `Brewfile`.
+- **A preference for every agent and project:** `home/dot_agents/AGENTS.md`, kept short.
+- **A skill for Claude Code and opencode:** `home/dot_agents/skills/<name>/SKILL.md`, one markdown
+  file that both read. Add it to the list in `docs/agents.md`.
 
 A command starts as a script in `home/private_dot_local/bin/` and moves to its own repository
 when it is useful without this setup.
@@ -66,7 +77,7 @@ when it is useful without this setup.
    `chezmoi re-add <target>`.
 2. **Edit under `home/`**, not in `$HOME`.
 3. **Check** with `just check`: every template renders, the shell scripts parse, the
-   LaunchAgents are valid, and no private value is in a tracked file.
+   LaunchAgents are valid, and nothing private is in a file.
 4. **Preview** with `chezmoi diff`. Only your changes should be in it.
 5. **Apply** with `chezmoi apply`, or `chezmoi apply <target>` for one file. Never apply
    everything while status shows changes you did not make.
@@ -78,12 +89,27 @@ delete the copy in `$HOME` by hand.
 
 ## Private values
 
-This repository is written so that it could be public. Addresses, host names and anything
-about work (project, tickets, services) go in `home/.chezmoidata/private.toml`, which git
-ignores, and a template uses them as `{{ .private.turul.ssh }}`. Every key also has a
-placeholder in `private.example.toml`, so the templates render without the private file. Never
-write a real value, a password or a token in a tracked file: `just check` fails when one is
-there. opencode's `service.json` holds a password, so it is not tracked: don't add it back.
+Never write one of these in a tracked file, a file name, a commit message or a branch name:
+
+- a password, token or key
+- an address: email, IP, MAC, host name
+- anything about work: company, project, repository, tickets, services, people
+
+Put it in `home/.chezmoidata/private.toml`, which git ignores, and use it in a template as
+`{{ .private.turul.ssh }}`. Give every key a placeholder in `private.example.toml`, so the
+templates render without the private file. A file that holds a secret is not tracked at all:
+opencode's `service.json` has a password, so don't add it back.
+
+Git hooks in `.githooks/` refuse a commit or push that has something private in it
+(`docs/private.md`). When one refuses:
+
+- Fix the leak. Never use `--no-verify`, turn the hooks off or weaken the check to get past it.
+- If it is a false alarm, tell me. Only I decide on an exception.
+- If something private was already pushed, tell me at once. Deleting it in a new commit does not
+  take it back.
+
+The check only knows what it was told. A new private thing that is not in `private.toml` passes, so
+read your own diff as a stranger would, and ask me when unsure.
 
 ## Apply scripts
 
@@ -91,13 +117,12 @@ there. opencode's `service.json` holds a password, so it is not tracked: don't a
 `run_onchange_` script runs again only when its rendered text changes, so a script that depends
 on another file carries that file's hash in a comment. The number in the name is the order:
 
-| Number | What |
-| --- | --- |
-| `10`, `11` | install my programs: the ones in `tools.toml`, then `tools/barn` |
-| `20` | load one LaunchAgent each, through `.chezmoitemplates/launch-agent.sh` |
-| `30` to `32` | reload or rebuild themes after the palette changes |
-| `40` | settings an app keeps outside a file |
-| `50` | link my skills into both Claude Code profiles |
+- `10` and `11` install my programs: the ones in `tools.toml`, then `tools/barn`.
+- `20` loads one LaunchAgent each, through `.chezmoitemplates/launch-agent.sh`.
+- `30` to `32` reload or rebuild themes after the palette changes.
+- `40` sets what an app keeps outside a file.
+- `50` links my skills into both Claude Code profiles.
+- `51` connects the mail server to the personal Claude Code profile.
 
 A script must be safe to run twice and must not stop the apply when a program is missing: it
 says what is missing and exits 0.
@@ -114,18 +139,17 @@ says what is missing and exits 0.
 
 ## Read before changing
 
-| Changing | Read |
-| --- | --- |
-| Rex: panes, sessions, pickers, key bindings, lazygit popup | `docs/rex.md` |
-| `wt` | `docs/wt.md`, and `docs/rex.md` for the `rex do` actions it calls |
-| Window layout, workspaces | `docs/spaceman.md` |
-| The browser | `docs/browser.md` |
-| The menu bar | `docs/macbar.md` |
-| The launcher, session art | `docs/pick.md` |
-| Claude Code, opencode, pi | `docs/agents.md` |
-| Colours, any `*.tmpl` with `.colors` | `docs/theme.md` |
-| `barn`, `hosts.toml`, my other computers | `tools/barn/README.md` |
-| Neovim | `home/dot_config/nvim/AGENTS.md` |
+- **Rex** (panes, sessions, pickers, key bindings, lazygit popup): `docs/rex.md`
+- **`wt`:** `docs/wt.md`, and `docs/rex.md` for the `rex do` actions it calls
+- **Window layout, workspaces:** `docs/spaceman.md`
+- **The browser:** `docs/browser.md`
+- **The menu bar:** `docs/macbar.md`
+- **The launcher, session art:** `docs/pick.md`
+- **Claude Code, opencode, pi:** `docs/agents.md`
+- **Colours**, any `*.tmpl` with `.colors`: `docs/theme.md`
+- **The leak check, the git hooks:** `docs/private.md`
+- **`barn`, `hosts.toml`, my other computers:** `tools/barn/README.md`
+- **Neovim:** `home/dot_config/nvim/AGENTS.md`
 
 Keep them current: a change to how something works changes its note in the same commit.
 

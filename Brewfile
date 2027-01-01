@@ -29,6 +29,7 @@ brew "chafa"
 brew "git-delta"
 brew "lazygit"
 brew "gh"
+brew "gitleaks"
 brew "glab"
 
 # Tools
