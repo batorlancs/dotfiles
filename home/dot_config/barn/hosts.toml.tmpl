@@ -7,6 +7,9 @@
 #   os       "wsl" for Windows with WSL, "linux" for Linux itself; `sleep` and
 #            `doctor` need it. Linux needs linux-setup.sh run on it once.
 #   path     put in front of PATH by `run` (a plain ssh command reads no .zshrc)
+#   guard    true for the one that is always on: it wakes the others, also when
+#            this Mac is away, `sleep` leaves it alone, `off` asks twice, and it
+#            is drawn outside the barn. It needs guard-setup.sh run on it once.
 #   windows  user@address:port of Windows' own ssh server, the backup way in for
 #            when WSL does not answer (`barn <name> windows`). Nothing else uses
 #            it. windows-ssh.ps1, run once on that computer, sets it up.
@@ -219,3 +222,63 @@ waking = [["8 7 Wk", "9 6 k", "14 7 kw", "14 6 k"], """
 .dwsdwsd.sdwsdwsd.sdwsdws.
 ..w.dw.d.sd.sd.sd.s.ws.w..
 """]
+
+[kakas]
+about = "Raspberry Pi 5, always on, wakes the others"
+ssh = "{{ .private.kakas.ssh }}"
+os = "linux"
+guard = true
+
+# A kakas, a rooster, its head up and calling; its head under its wing when it
+# does not answer.
+[kakas.art]
+colors = { r = "#d8362f", R = "#a82420", o = "#f0a830", g = "#e8b04a", G = "#c07f2c", b = "#a8502a", B = "#7c3620", n = "#552418", t = "#1f5a4c", T = "#3a8f74", k = "#121212", y = "#d99a2b" }
+pixels = """
+.....rr.rr...................
+....rrrrrrr..........tttt....
+.oo.rrrgggg........ttTTTTtt..
+..oogkgggggg......tTTttttTTt.
+....gggggggg.....tTtttttttTTt
+.ooorggggggg....tTttTTTtttTTt
+....rrgggggGg...tTtTtttTtttTt
+....rrggggGgg..tTttTt..tTttTt
+.....rgggGggGgtTttTtt...tTtTt
+......ggGggGgbbtTtTt....tTtt.
+......gGggGgbbbbtTt.....ttTt.
+......gggGgbbBBBbbt......tt..
+.......gGgbbBBBBBBbb.........
+.......ggbbBBnBBBBBbb........
+.......bbbbBBBnBBBBbb........
+.......bbbbbBBBnnBbb.........
+........bbbbbbBBBbbb.........
+.........bbbbbbbbbb..........
+..........nbbbbbbn...........
+............nnnn.............
+............y..y.............
+............y..y.............
+...........yy.yy.............
+"""
+asleep = """
+.....................tttt....
+...................ttTTTTtt..
+..................tTTttttTTt.
+.................tTtttttttTTt
+................tTttTTTtttTTt
+.......bbb......tTtTtttTtttTt
+.....bbbbbbbb..tTttTt..tTttTt
+....bbggggbbbbtTttTtt...tTtTt
+...bbgggggGbbbbtTtTt....tTtt.
+..rrggkkggGGbbbbtTt.....ttTt.
+..rrgggggGgbbBBBbbt......tt..
+...roogggGbbBBBBBBbb.........
+....bogGGbbBBnBBBBBbb........
+....bbbbbbbBBBnBBBBbb........
+....bbbbbbbbBBBnnBbb.........
+.....bbbbbbbbbBBBbbb.........
+......bbbbbbbbbbbbb..........
+........nbbbbbbbbn...........
+...........yyyyy.............
+"""
+breath = 14
+idle = [["0 2 ....", "0 3 .ooo", "1 5 ...", "3 4 o"], ["5 3 g"]]
+waking = [["6 9 gk"]]

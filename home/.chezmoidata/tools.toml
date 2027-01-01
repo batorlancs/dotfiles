@@ -17,3 +17,9 @@ dir = "code/pick"
 name = "recap"
 url = "https://github.com/batorlancs/recap.git"
 dir = "code/recap"
+
+# No remote yet, so there is no clone URL: a missing checkout is only reported.
+[[tools]]
+name = "applemaild"
+url = ""
+dir = "code/applemaild"

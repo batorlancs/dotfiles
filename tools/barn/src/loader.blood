@@ -255,6 +255,16 @@ priv fn finish(ctx: Ctx, hosts: Vec<Host>, shape: Shape, known: Vec<bool>, mut w
     }
 }
 
+/// What is typed at the terminal after `question`, without the spaces around it.
+pub fn answer(ctx: Ctx, question: str) -> str needs { std.sys.Stdio } {
+    if !(ctx.in_tty && ctx.out_tty) { return "" }
+    put(question)
+    let keys = std.bytes.Bytes.new()
+    let n = std.sys.Stdio.read_in(mut keys) ?? 0
+    if n == 0 { put("\n") }
+    (keys.to_str() ?? "").trim().clone()
+}
+
 /// Asks at the terminal. `.None` when there is nobody to ask.
 pub fn ask(ctx: Ctx, question: str, usual: bool) -> Option<bool> needs { std.sys.Stdio } {
     if !(ctx.in_tty && ctx.out_tty) { return .None }

@@ -3,6 +3,21 @@
   "watcher": {
     "ignore": ["node_modules/**", "dist/**", ".git/**"]
   },
+  {{- /* My mail server (docs/agents.md). opencode does not start when the token file is missing. */}}
+  {{- if stat (joinPath .chezmoi.homeDir "Library/Application Support/applemaild/token") }}
+  "mcp": {
+    "servers": {
+      "applemaild": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8025/mcp",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {file:~/Library/Application Support/applemaild/token}"
+        }
+      }
+    }
+  },
+  {{- end }}
   "provider": {
     "ollama": {
       "npm": "@ai-sdk/openai-compatible",

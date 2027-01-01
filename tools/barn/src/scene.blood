@@ -107,10 +107,57 @@ priv fn sky(mut c: Canvas, dots: [str; 7], colour: u32, at: i64) {
     }
 }
 
+/// The rooster on the fence beside the barn, which is where a guard stands: outside, calling to the
+/// ones in the stalls. `left` is where its room begins, which is as wide as a stall.
+priv fn yard(mut c: Canvas, left: u64, s: Stall) {
+    let ground = c.h - 3
+    let wood: [u32; 3] = [0x96724a, 0x7a5a3a, 0x59402a]
+    for x in left..left + STALL {
+        for rail in [ground - 11, ground - 5] {
+            c.set(x, rail, ink(wood[0]))
+            c.set(x, rail + 1, ink(wood[2]))
+        }
+    }
+    for post in [left + 2, left + STALL - 5] {
+        for y in ground - 13..ground { for i in 0..3 { c.set(post + i, y, ink(wood[i])) } }
+    }
+    let name = letters(first_chars(s.name, (STALL - 4) / 4), ink(0x3a2616))
+    let board = Canvas.new(name.w + 4, 9, ink(0x6b4a2a))
+    board.paste(Canvas.new(name.w + 2, 7, ink(0xcfa86c)), 1, 1)
+    board.paste(name, 2, 2)
+    c.paste(board, (left + (STALL - board.w) / 2).to_i64(), ground.to_i64() - 10)
+    let feet = ground.to_i64() - 11
+    c.stand(s.seen, left.to_i64() + 8, STALL.to_i64() - 8, feet, (left + STALL).to_i64())
+    if s.lit && s.seen.sign.is_none() {
+        // Its call, going out to the barn.
+        let call = ["....x..", ".x...x.", "x..x..x", "x..x..x", "x..x..x", ".x...x.", "....x.."]
+        for y in 0..7 {
+            for x in 0..7 {
+                if call[y].byte(x) == 'x' && x < 5 { c.dot((left + x).to_i64() + 3, feet - 22 + y.to_i64(), ink(0xffd76a)) }
+            }
+        }
+    }
+}
+
+/// The barn with its stalls, and beside it, outside, the ones that are always on.
+pub fn scene(stalls: Vec<Stall>, outside: Vec<Stall>, night: bool) -> Canvas {
+    if outside.is_empty() { return house(stalls, night) }
+    let wide = EAVE + POST + (stalls.len() + outside.len()) * (STALL + POST)
+    let c = Canvas.new(wide, GABLE + 3 + HIGH + 3, CLEAR)
+    for x in 0..c.w {
+        if x % 3 != 1 { c.set(x, c.h - 3, ink(if x % 2 == 1 { 0x5f8f45 } else { 0x4f7a3a })) }
+        c.set(x, c.h - 2, ink(if x * 7 % 5 != 0 { 0x4f7a3a } else { 0x3d6030 }))
+        c.set(x, c.h - 1, ink(0x3d6030))
+    }
+    if stalls.len() > 0 { c.paste(house(stalls, night), 0, 0) }
+    for n in 0..outside.len() { yard(mut c, EAVE + POST + (stalls.len() + n) * (STALL + POST), outside[n]) }
+    c
+}
+
 /// The barn, its gable end open: a computer that is on stands in a lit stall under a burning
 /// lantern, one that is not sleeps in a dimmer one with the lantern out, and one that is being
 /// checked is a shape in the dark. Above the roof the moon and the stars, or the sun.
-pub fn scene(stalls: Vec<Stall>, night: bool) -> Canvas {
+priv fn house(stalls: Vec<Stall>, night: bool) -> Canvas {
     let wall = stalls.len() * (STALL + POST) + POST
     let c = Canvas.new(wall + 2 * EAVE, GABLE + 3 + HIGH + 3, CLEAR)
     gable(mut c)

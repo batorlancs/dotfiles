@@ -25,7 +25,7 @@ barn turul run 'cd <dir> && <command>'
   if it may be asleep.
 - There is no passwordless `sudo`. If something needs root, tell the user the command.
 - If it does not answer, run `barn turul doctor`, which checks every link and says what to
-  fix, and tell the user. Waking works from the home network only, and not from shutdown.
+  fix, and tell the user. Waking works from anywhere while kakas, the Raspberry Pi at home, is on, and not from shutdown.
 - Put it to sleep only when the user asks: `barn turul sleep`, which refuses while something
   is running, or `barn turul sleep --when-done`, which sleeps after 5 idle minutes
   (`--cancel` takes it back). Never use `--force` unless the user says so.

@@ -89,6 +89,29 @@ by chezmoi, so copy it over with `scp` after a change (the skill has the command
 talks to Jira with my personal access token from the macOS Keychain (entry
 `mcp-atlassian-jira`, stored with `ji token`). An agent never handles the token.
 
+## Mail
+
+`applemaild` is my read-only server for Apple Mail, its own repository in `~/code/applemaild`.
+Its `./run` builds, signs and installs it. A LaunchAgent keeps it on `127.0.0.1:8025`, logs are
+in `/tmp/applemaild.log`. Agents reach it over MCP as `applemaild` (`mail_search`, `mail_read`,
+and so on); nothing in it can change mail.
+
+- **Full Disk Access.** macOS has to allow it once: System Settings > Privacy & Security > Full
+  Disk Access > `~/.local/bin/applemaild`. Without it the log says so and launchd tries again
+  every 10 seconds. `./run` signs it with pick's certificate, so the permission survives a build.
+- **The token.** Every request needs one. It is in `~/Library/Application Support/applemaild/token`
+  and never in this repository. opencode reads that file (`{file:...}` in `opencode.json`), and
+  Claude Code runs `applemaild token --header`.
+- **Claude Code** gets it in the personal profile only, since the mailbox holds private mail.
+  `run_onchange_after_51-mail.sh` adds it through `claude mcp add-json`, because Claude Code
+  writes that file itself.
+- **opencode** gets it from `opencode.json.tmpl`, only when the token file exists. On a new Mac,
+  run `chezmoi apply` again after the server has started once.
+- **New Gmail within seconds.** Gmail tells Mail late, so the server asks Google every 3 seconds
+  whether there is new mail, and then has Mail check that account. Each account was allowed once
+  with `applemaild google allow`, for headers only. What Google gave is kept beside the token and
+  is not in this repository, so a new Mac needs it again: `docs/google.md` in applemaild.
+
 ## Not in this repository
 
 These work on this Mac but a new one does not get them from here:

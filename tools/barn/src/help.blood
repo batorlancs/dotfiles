@@ -29,6 +29,9 @@ priv const HELP_OPTIONS: str = r##"
 > `off` and `restart` ask for a **y**, so they work only at a terminal. Off is
 > not sleep: wake does not reach the computer then, only its power button.
 
+> A **guard** is always on and wakes the others, also when this Mac is away.
+> `sleep` leaves it alone, and `off` makes you type its name as well.
+
 ## Computers
 
 "##
@@ -43,7 +46,7 @@ priv const HELP_END: str = r##"
 
 /// glow wraps a row that is longer than the table: 45 characters fit in 80 columns.
 priv const ACTION_HELP: [(str, str); 10] = [
-    ("status", "load, memory, disk, GPU and what is running"),
+    ("status", "load, heat, memory, disk, GPU and what runs"),
     ("doctor", "check every link between this Mac and it"),
     ("wake", "wake it from sleep and wait until ssh answers"),
     ("sleep", "put it to sleep; asks first when it is busy"),
