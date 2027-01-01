@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # turul-docker: start Docker Desktop from inside WSL and wait until the engine answers.
 #
-# Lives on turul as ~/.local/bin/turul-docker. The source is in the dotfiles repo, next to
-# the `turul` skill (home/dot_agents/skills/turul/); copy it over with scp
+# Lives on turul as ~/.local/bin/turul-docker. The source is in the dotfiles repo, in
+# home/dot_config/barn/, deployed to ~/.config/barn on the Mac; copy it over with scp
 # after a change.
 #
 # Docker on turul is Docker Desktop for Windows. While it is stopped, WSL has no `docker`

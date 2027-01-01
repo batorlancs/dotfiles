@@ -24,6 +24,7 @@ home/                   mirrors $HOME; nothing outside it is deployed
   .chezmoitemplates/      pieces that several templates share
   .chezmoiscripts/        what runs on `chezmoi apply`, in the order of the numbers
   dot_config/             ~/.config, one folder per app
+  dot_agents/AGENTS.md    instructions every agent reads in every project
   dot_agents/skills/      skills for Claude Code and opencode, one markdown file each
   private_dot_local/bin/  commands that are one script
   private_Library/        LaunchAgents and the apps that keep config in ~/Library
@@ -51,6 +52,7 @@ the reverse.
 | A value that is private | `home/.chezmoidata/private.toml` | a placeholder in `private.example.toml` |
 | A step that runs on apply | `home/.chezmoiscripts/` | see "Apply scripts" below |
 | A program from Homebrew | `Brewfile` | |
+| A preference for every agent and project | `home/dot_agents/AGENTS.md`, kept short | |
 | A skill for Claude Code and opencode | `home/dot_agents/skills/<name>/SKILL.md`, one markdown file that both read | the table in `docs/agents.md` |
 
 A command starts as a script in `home/private_dot_local/bin/` and moves to its own repository
