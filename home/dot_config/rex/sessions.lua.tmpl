@@ -175,9 +175,13 @@ local function scan()
   end
   local r = rex.exec(argv)
   local repos, dirs, chunk = {}, {}, nil
+  -- A symlink to a repository (a renamed folder's old name) is found as a path
+  -- of its own, but git gives the same main checkout for both.
+  local seen = {}
   local function flush()
     local repo = chunk and make_repo(parse_worktrees(table.concat(chunk, '\n')))
-    if repo then
+    if repo and not seen[repo.main] then
+      seen[repo.main] = true
       repos[#repos + 1] = repo
     end
     chunk = nil

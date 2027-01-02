@@ -26,6 +26,10 @@ The work profile's `settings.json` is not tracked and has no rules of its own.
 `private_cli.json` (opencode writes it with mode 0600, hence the prefix) and two agents in
 `agent/` that explain terminal commands. `service.json` holds a password and is not tracked.
 
+`terminal-results` under `experimental` in `cli.json` makes opencode tell Rex when a session is
+done or failed (OSC 7501). It is off by default, and without it macbar and roka only ever see
+working, blocked and idle. One that finishes in the focused pane goes straight to idle.
+
 **Claude in opencode** goes through its built-in Claude Agent provider, which runs the installed
 `claude` with the login of a profile, so no token is copied into opencode. The provider uses
 `~/.claude-personal`, and the `work-*` models (`claude-agent/work-opus`) use `~/.claude-work`.

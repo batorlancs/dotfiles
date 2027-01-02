@@ -23,5 +23,8 @@
   "tabs": {
     "mode": "off"
   },
-  "animations": true
+  "animations": true,
+  "experimental": {
+    "terminal-results": true
+  }
 }
